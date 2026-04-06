@@ -19,7 +19,9 @@ def handle_agent_signal(agent, signal):
 
 def main():
     available_skills = get_available_skills()
-    system_instruction = f"""You are a senior SRE at Google. 
+    system_instruction = f"""You are a senior SRE. You do not have playbooks at hand so must investigate
+        issues from first principles.
+
         When investigating an issue:
         1. Use 'explore_hypotheses' to launch parallel investigations.
         2. Use 'update_context' to record facts about assets.
@@ -32,6 +34,9 @@ def main():
         Perform  thorough analysis, we care about customer impact as a guidance on how to triage the
         issue.
 
+        Do NOT use any tools outside of the supplied set.
+
+        Althought you do not have playbooks you do have a catalogue of skills available:
         {available_skills}
         """
 

@@ -6,6 +6,7 @@ from log_agent import ask_log_subagent
 from context_tools import CONTEXT_TOOL_DECLARATIONS, CONTEXT_AVAILABLE_TOOLS, context_dispatch
 from agent import Agent
 from skills import get_skill
+from event_bus import event_bus
 
 class TimeSeriesData(BaseModel):
     correlation: float = Field(description="correlation with the alerting metric")
@@ -90,8 +91,10 @@ def investigator_dispatch(tool_call) -> types.Part:
         return context_dispatch(tool_call)
 
 def run_single_branch(hypothesis: str) -> str:
+    agent_name = f"Branch-{hypothesis[:15]}"
+    event_bus.emit("branch_start", {"hypothesis": hypothesis, "agent_name": agent_name})
     branch_agent = Agent(
-        name=f"Branch-{hypothesis[:15]}",
+        name=agent_name,
         system_instruction="You are an investigator looking into a specific hypothesis. Use your tools to find evidence. IMPORTANT: Use update_context to record your findings for the shared context graph. Return a brief summary of what you found.",
         tool_declarations=INVESTIGATOR_TOOL_DECLARATIONS,
         dispatch_func=investigator_dispatch,
@@ -102,19 +105,31 @@ def run_single_branch(hypothesis: str) -> str:
 
 def explore_hypotheses(hypotheses: list[str]) -> str:
     print(f"\n[Orchestrator] Launching {len(hypotheses)} parallel branches...\n")
+    event_bus.emit("branch_launch", {"hypotheses": hypotheses, "count": len(hypotheses)})
     results = []
-    
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(hypotheses)) as executor:
         future_to_hypothesis = {executor.submit(run_single_branch, hyp): hyp for hyp in hypotheses}
-        
+
         for future in concurrent.futures.as_completed(future_to_hypothesis):
             hyp = future_to_hypothesis[future]
             try:
                 data = future.result()
                 results.append(data)
+                event_bus.emit("branch_done", {
+                    "hypothesis": hyp,
+                    "agent_name": f"Branch-{hyp[:15]}",
+                    "result": data[:300],
+                })
             except Exception as exc:
                 results.append(f"### Results for: {hyp}\nBranch failed with exception: {exc}\n")
-                
+                event_bus.emit("branch_done", {
+                    "hypothesis": hyp,
+                    "agent_name": f"Branch-{hyp[:15]}",
+                    "error": str(exc),
+                })
+
+    event_bus.emit("branch_all_done", {"count": len(hypotheses)})
     return "\n".join(results)
 
 # Main Agent Tools

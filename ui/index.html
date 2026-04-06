@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IR Mission Control</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;700;900&family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;1,300;1,400&display=swap" rel="stylesheet">
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<style>
+  :root {
+    --bg:        #060810;
+    --bg2:       #0d1117;
+    --bg3:       #111827;
+    --border:    #1e2d3d;
+    --border2:   #253347;
+    --amber:     #f97316;
+    --green:     #22c55e;
+    --red:       #ef4444;
+    --cyan:      #06b6d4;
+    --blue:      #3b82f6;
+    --purple:    #a855f7;
+    --text:      #e2e8f0;
+    --text-muted:#64748b;
+    --text-dim:  #334155;
+    --font-mono: 'JetBrains Mono', monospace;
+    --font-disp: 'Orbitron', monospace;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-mono); font-size: 13px; overflow: hidden; }
+
+  /* ── LAYOUT ── */
+  #app { display: grid; grid-template-rows: 48px 1fr 36px; grid-template-columns: 240px 1fr 360px; height: 100vh; }
+
+  header {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px; border-bottom: 1px solid var(--border);
+    background: var(--bg2); z-index: 10;
+  }
+  .logo { font-family: var(--font-disp); font-size: 15px; font-weight: 700; letter-spacing: 3px; color: var(--amber); text-shadow: 0 0 20px rgba(249,115,22,0.5); }
+  .logo span { color: var(--text-muted); font-weight: 400; }
+  .header-right { display: flex; align-items: center; gap: 20px; }
+  #status-badge { display: flex; align-items: center; gap: 8px; font-family: var(--font-disp); font-size: 10px; letter-spacing: 2px; color: var(--text-muted); }
+  #status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); transition: background 0.3s; }
+  #status-dot.idle  { background: var(--text-dim); }
+  #status-dot.live  { background: var(--amber); box-shadow: 0 0 8px var(--amber); animation: pulse-dot 1.5s infinite; }
+  #status-dot.done  { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  #status-dot.error { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+  #elapsed { font-size: 11px; color: var(--text-muted); font-family: var(--font-disp); letter-spacing: 1px; }
+  #start-btn {
+    font-family: var(--font-disp); font-size: 10px; letter-spacing: 2px; font-weight: 600;
+    color: var(--bg); background: var(--amber); border: none; padding: 7px 18px; cursor: pointer;
+    clip-path: polygon(8px 0%, 100% 0%, calc(100% - 8px) 100%, 0% 100%); transition: background 0.2s, box-shadow 0.2s;
+  }
+  #start-btn:hover { background: #fb923c; box-shadow: 0 0 20px rgba(249,115,22,0.6); }
+  #start-btn:disabled { background: var(--text-dim); cursor: not-allowed; box-shadow: none; }
+
+  /* ── PANELS ── */
+  .panel { border-right: 1px solid var(--border); overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
+  .panel:last-child { border-right: none; }
+  .panel-header {
+    padding: 0 14px; height: 36px; border-bottom: 1px solid var(--border); background: var(--bg2);
+    font-family: var(--font-disp); font-size: 9px; letter-spacing: 3px; color: var(--text-muted);
+    font-weight: 600; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  }
+  .panel-header .count { font-family: var(--font-mono); font-size: 10px; color: var(--amber); letter-spacing: 0; }
+
+  /* ── TABS ── */
+  .tab-bar {
+    display: flex; border-bottom: 1px solid var(--border); background: var(--bg2); flex-shrink: 0;
+  }
+  .tab-btn {
+    font-family: var(--font-disp); font-size: 9px; letter-spacing: 2px; font-weight: 600;
+    color: var(--text-muted); background: none; border: none; border-bottom: 2px solid transparent;
+    padding: 8px 14px; cursor: pointer; transition: color 0.15s, border-color 0.15s;
+    margin-bottom: -1px;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active { color: var(--amber); border-bottom-color: var(--amber); }
+  .tab-content { display: none; flex: 1; overflow: hidden; flex-direction: column; }
+  .tab-content.active { display: flex; }
+
+  /* ── AGENT TREE ── */
+  #agent-panel { grid-row: 2; grid-column: 1; }
+  #agent-tree { flex: 1; overflow-y: auto; padding: 6px 0; }
+  #agent-tree::-webkit-scrollbar { width: 4px; }
+  #agent-tree::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+  .tree-agent {
+    padding: 7px 12px; border-bottom: 1px solid rgba(30,45,61,0.6);
+    cursor: pointer; transition: background 0.12s; user-select: none;
+  }
+  .tree-agent:hover { background: rgba(249,115,22,0.06); }
+  .tree-agent.active-filter { background: rgba(249,115,22,0.1); border-left: 2px solid var(--amber); }
+  .tree-agent.child      { padding-left: 26px; border-left: 2px solid var(--border2); margin-left: 16px; }
+  .tree-agent.grandchild { padding-left: 38px; margin-left: 28px; }
+  .tree-agent.child.active-filter, .tree-agent.grandchild.active-filter { border-left-color: var(--amber); }
+
+  .agent-row { display: flex; align-items: center; gap: 8px; }
+  .agent-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-dim); }
+  .agent-dot.running { background: var(--amber); box-shadow: 0 0 6px var(--amber); animation: pulse-dot 1.5s infinite; }
+  .agent-dot.done    { background: var(--green); }
+  .agent-dot.error   { background: var(--red); }
+  .agent-name { font-size: 11px; font-weight: 500; color: var(--text); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agent-meta { font-size: 10px; color: var(--text-muted); flex-shrink: 0; display: flex; gap: 6px; }
+  .agent-tools-badge { font-size: 9px; color: var(--amber); background: rgba(249,115,22,0.1); padding: 1px 4px; border-radius: 2px; }
+  .agent-hypothesis { font-size: 10px; color: var(--text-muted); margin-top: 2px; line-height: 1.4; padding-left: 15px; font-style: italic; }
+
+  /* ── GRAPH PANEL ── */
+  #graph-panel { grid-row: 2; grid-column: 2; position: relative; }
+  #graph-panel::after {
+    content: ''; position: absolute; inset: 72px 0 0 0; z-index: 1; pointer-events: none;
+    background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.04) 2px, rgba(0,0,0,0.04) 4px);
+  }
+  #context-graph-tab, #dag-tab { position: relative; z-index: 2; }
+  .graph-svg-wrap { flex: 1; overflow: hidden; position: relative; }
+  .graph-svg-wrap svg { width: 100%; height: 100%; display: block; }
+
+  .graph-empty {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    height: 100%; color: var(--text-dim); gap: 8px; pointer-events: none;
+  }
+  .ge-icon { font-size: 40px; opacity: 0.3; }
+  .ge-text  { font-family: var(--font-disp); font-size: 9px; letter-spacing: 3px; }
+
+  /* context graph */
+  .node circle { stroke-width: 1.5; cursor: pointer; }
+  .node text   { font-family: var(--font-mono); font-size: 10px; fill: var(--text); text-anchor: middle; pointer-events: none; }
+  .node text.fc { font-size: 8px; fill: var(--text-muted); }
+  .g-link { stroke: var(--border2); stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+  .g-link-label { font-family: var(--font-mono); font-size: 8px; fill: var(--text-muted); text-anchor: middle; }
+  .pulse-ring { fill: none; stroke: var(--amber); stroke-width: 1; animation: ring-expand 1.5s infinite; }
+  @keyframes ring-expand { 0% { r: 12; opacity: 0.8; stroke-width: 1.5; } 100% { r: 28; opacity: 0; stroke-width: 0.5; } }
+
+  /* DAG */
+  .dag-node { cursor: pointer; }
+  .dag-node rect { rx: 4; stroke-width: 1.5; transition: stroke 0.2s; }
+  .dag-node:hover rect { stroke-width: 2.5; }
+  .dag-node.dag-selected rect { stroke-width: 2.5; }
+  .dag-node text { font-family: var(--font-mono); font-size: 10px; text-anchor: middle; pointer-events: none; }
+  .dag-node text.dag-name  { font-size: 10px; font-weight: 500; }
+  .dag-node text.dag-sub   { font-size: 8px; fill: var(--text-muted); }
+  .dag-edge { fill: none; stroke: var(--border2); stroke-width: 1.5; marker-end: url(#arrow-dag); }
+  .dag-edge.active-path { stroke: var(--amber); stroke-width: 2; opacity: 0.7; }
+
+  /* ── FEED PANEL ── */
+  #feed-panel { grid-row: 2; grid-column: 3; }
+
+  #feed-toolbar {
+    background: var(--bg2); border-bottom: 1px solid var(--border); flex-shrink: 0; padding: 6px 10px; display: flex; flex-direction: column; gap: 5px;
+  }
+  #feed-toolbar input {
+    width: 100%; background: var(--bg3); border: 1px solid var(--border2); color: var(--text);
+    font-family: var(--font-mono); font-size: 11px; padding: 4px 8px; outline: none;
+  }
+  #feed-toolbar input:focus { border-color: var(--amber); }
+  #feed-toolbar input::placeholder { color: var(--text-dim); }
+
+  #agent-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+  .agent-pill {
+    font-family: var(--font-disp); font-size: 8px; letter-spacing: 1px; padding: 2px 8px;
+    border: 1px solid var(--border2); background: transparent; color: var(--text-muted);
+    cursor: pointer; transition: all 0.15s; white-space: nowrap;
+  }
+  .agent-pill:hover { border-color: var(--text-muted); color: var(--text); }
+  .agent-pill.active { border-color: var(--amber); color: var(--amber); background: rgba(249,115,22,0.1); }
+
+  #type-chips { display: flex; flex-wrap: wrap; gap: 3px; padding-top: 2px; border-top: 1px solid var(--border); margin-top: 2px; }
+  .type-chip {
+    font-family: var(--font-disp); font-size: 7px; letter-spacing: 1px; padding: 2px 6px;
+    border: 1px solid transparent; background: transparent; color: var(--text-dim);
+    cursor: pointer; transition: all 0.12s; white-space: nowrap; border-radius: 2px;
+  }
+  .type-chip:hover { color: var(--text-muted); }
+  .type-chip.on { border-color: currentColor; }
+  .type-chip.on.tc-thought     { color: var(--cyan); }
+  .type-chip.on.tc-tool-call   { color: var(--amber); }
+  .type-chip.on.tc-tool-result { color: var(--green); }
+  .type-chip.on.tc-text        { color: var(--blue); }
+  .type-chip.on.tc-branch      { color: var(--purple); }
+  .type-chip.on.tc-context     { color: #86efac; }
+  .type-chip.on.tc-signal      { color: var(--red); }
+
+  #event-stream { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+  #event-stream::-webkit-scrollbar { width: 4px; }
+  #event-stream::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+  .event-item {
+    padding: 5px 12px; border-bottom: 1px solid rgba(30,45,61,0.5);
+    animation: slide-in 0.18s ease; cursor: default;
+  }
+  @keyframes slide-in { from { opacity: 0; transform: translateX(6px); } to { opacity: 1; transform: translateX(0); } }
+  .event-item:hover { background: rgba(255,255,255,0.02); }
+  .event-item.hidden { display: none; }
+
+  .ev-meta { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+  .ev-type {
+    font-size: 9px; font-family: var(--font-disp); letter-spacing: 1px; padding: 1px 5px;
+    border-radius: 2px; flex-shrink: 0; font-weight: 600;
+  }
+  .ev-agent {
+    font-size: 9px; color: var(--text-dim); padding: 1px 5px; border-radius: 2px;
+    border: 1px solid var(--border2); cursor: pointer; transition: all 0.12s;
+  }
+  .ev-agent:hover { color: var(--amber); border-color: var(--amber); background: rgba(249,115,22,0.08); }
+  .ev-time { font-size: 9px; color: var(--text-dim); margin-left: auto; flex-shrink: 0; }
+
+  .ev-body { font-size: 11px; line-height: 1.5; color: var(--text-muted); word-break: break-word; }
+  .ev-body pre {
+    background: var(--bg3); padding: 4px 6px; font-size: 10px; border-left: 2px solid var(--border2);
+    white-space: pre-wrap; word-break: break-all; margin-top: 3px; max-height: 80px; overflow-y: auto;
+  }
+
+  .et-thought      { background: rgba(6,182,212,0.15);  color: var(--cyan); }
+  .et-tool-call    { background: rgba(249,115,22,0.15); color: var(--amber); }
+  .et-tool-result  { background: rgba(34,197,94,0.15);  color: var(--green); }
+  .et-text         { background: rgba(59,130,246,0.15); color: var(--blue); }
+  .et-signal       { background: rgba(239,68,68,0.2);   color: var(--red); }
+  .et-branch       { background: rgba(168,85,247,0.15); color: var(--purple); }
+  .et-context      { background: rgba(34,197,94,0.1);   color: #86efac; }
+  .et-subagent     { background: rgba(168,85,247,0.1);  color: #c4b5fd; }
+
+  /* ── SIGNAL BANNER ── */
+  #signal-banner {
+    grid-column: 1 / -1; height: 36px; display: flex; align-items: center;
+    padding: 0 20px; gap: 12px; font-size: 11px; background: var(--bg2);
+    border-top: 1px solid var(--border); overflow: hidden;
+  }
+  .sb-label { font-family: var(--font-disp); font-size: 9px; letter-spacing: 2px; color: var(--text-muted); flex-shrink: 0; }
+  #signal-text { color: var(--text-muted); font-style: italic; }
+  #signal-banner.flash { animation: banner-flash 0.6s ease 3; background: rgba(239,68,68,0.12); border-top-color: var(--red); }
+  @keyframes banner-flash { 0%, 100% { background: rgba(239,68,68,0.12); } 50% { background: rgba(239,68,68,0.28); } }
+  #signal-banner.flash #signal-text { color: var(--red); }
+
+  /* ── TOOLTIPS ── */
+  #tooltip {
+    position: fixed; background: var(--bg2); border: 1px solid var(--border2);
+    padding: 10px 12px; max-width: 300px; font-size: 11px; pointer-events: none;
+    display: none; z-index: 200; box-shadow: 0 4px 24px rgba(0,0,0,0.7);
+  }
+  #tooltip .tt-title { font-family: var(--font-disp); font-size: 9px; letter-spacing: 2px; color: var(--amber); margin-bottom: 6px; }
+  #tooltip .tt-row   { color: var(--text-muted); line-height: 1.5; border-left: 2px solid var(--border2); padding-left: 7px; margin-bottom: 3px; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <header>
+    <div class="logo">IR<span>/</span>MISSION CONTROL</div>
+    <div class="header-right">
+      <div id="status-badge">
+        <div id="status-dot" class="idle"></div>
+        <span id="status-text">STANDBY</span>
+      </div>
+      <div id="elapsed">00:00</div>
+      <button id="start-btn" onclick="startInvestigation()">LAUNCH INVESTIGATION</button>
+    </div>
+  </header>
+
+  <!-- LEFT: AGENT HIERARCHY -->
+  <div class="panel" id="agent-panel">
+    <div class="panel-header">
+      AGENT HIERARCHY
+      <span class="count" id="agent-count">0</span>
+    </div>
+    <div id="agent-tree"></div>
+  </div>
+
+  <!-- CENTER: GRAPH PANEL with TABS -->
+  <div class="panel" id="graph-panel">
+    <div class="panel-header">
+      <span id="graph-panel-title">CONTEXT GRAPH</span>
+      <span class="count" id="node-count">0 nodes · 0 edges</span>
+    </div>
+    <div class="tab-bar">
+      <button class="tab-btn active" onclick="switchGraphTab('context')">CONTEXT GRAPH</button>
+      <button class="tab-btn" onclick="switchGraphTab('dag')">AGENT DAG</button>
+    </div>
+
+    <div class="tab-content active" id="context-graph-tab">
+      <div id="graph-empty-state" class="graph-empty">
+        <div class="ge-icon">◈</div>
+        <div class="ge-text">AWAITING INVESTIGATION</div>
+      </div>
+      <div class="graph-svg-wrap">
+        <svg id="graph-svg"></svg>
+      </div>
+    </div>
+
+    <div class="tab-content" id="dag-tab">
+      <div id="dag-empty-state" class="graph-empty">
+        <div class="ge-icon">⬡</div>
+        <div class="ge-text">NO AGENTS YET</div>
+      </div>
+      <div class="graph-svg-wrap">
+        <svg id="dag-svg"></svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT: EVENT FEED -->
+  <div class="panel" id="feed-panel">
+    <div class="panel-header">
+      EVENT STREAM
+      <span class="count" id="event-count">0</span>
+    </div>
+    <div id="feed-toolbar">
+      <input type="text" id="filter-input" placeholder="search events..." oninput="applyFilters()">
+      <div id="agent-pills">
+        <button class="agent-pill active" onclick="setAgentFilter(null)">ALL</button>
+      </div>
+      <div id="type-chips">
+        <button class="type-chip tc-thought"     onclick="toggleType('thought')"    >THOUGHT</button>
+        <button class="type-chip tc-tool-call on" onclick="toggleType('tool-call')"  >TOOL CALL</button>
+        <button class="type-chip tc-tool-result on" onclick="toggleType('tool-result')">RESULT</button>
+        <button class="type-chip tc-text on"     onclick="toggleType('text')"       >RESPONSE</button>
+        <button class="type-chip tc-branch on"   onclick="toggleType('branch')"     >BRANCH</button>
+        <button class="type-chip tc-context on"  onclick="toggleType('context_node');toggleType('context_fact');toggleType('context_edge')" id="chip-context">CONTEXT</button>
+        <button class="type-chip tc-signal on"   onclick="toggleType('signal')"     >SIGNAL</button>
+      </div>
+    </div>
+    <div id="event-stream"></div>
+  </div>
+
+  <div id="signal-banner">
+    <span class="sb-label">LAST SIGNAL</span>
+    <span id="signal-text">— no signals received —</span>
+  </div>
+
+</div>
+
+<div id="tooltip"></div>
+
+<script>
+// ═══════════════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════════════
+const agents   = {};       // name -> {status, turn, hypothesis, parent, tools:[]}
+const gNodes   = [];       // context graph nodes
+const gEdges   = [];       // context graph edges
+let eventCount = 0;
+let agentFilter = null;    // null = all, string = agent name
+// event types that are currently HIDDEN (thoughts off by default)
+const hiddenTypes = new Set(['thought']);
+let startTime = null;
+let elapsedTimer = null;
+
+// context graph d3
+let ctxSim = null, ctxSvg = null, ctxG = null;
+let ctxInited = false;
+const recentlyActive = new Set();
+
+// dag d3
+let dagSvg = null;
+let dagInited = false;
+
+// current tab
+let currentTab = 'context';
+
+// ═══════════════════════════════════════════════════
+// UTILS
+// ═══════════════════════════════════════════════════
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const fmt = ts => ts ? new Date(ts).toLocaleTimeString('en-US',{hour12:false}) : '';
+
+// ═══════════════════════════════════════════════════
+// TIMER & STATUS
+// ═══════════════════════════════════════════════════
+function startTimer() {
+  startTime = Date.now();
+  elapsedTimer = setInterval(() => {
+    const s = Math.floor((Date.now()-startTime)/1000);
+    document.getElementById('elapsed').textContent =
+      `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+  }, 1000);
+}
+function setStatus(cls, text) {
+  document.getElementById('status-dot').className = cls;
+  document.getElementById('status-text').textContent = text;
+}
+
+// ═══════════════════════════════════════════════════
+// LAUNCH
+// ═══════════════════════════════════════════════════
+async function startInvestigation() {
+  const btn = document.getElementById('start-btn');
+  btn.disabled = true; btn.textContent = 'LAUNCHING...';
+  try {
+    const r = await fetch('/start', { method: 'POST' });
+    const d = await r.json();
+    if (d.status === 'started') {
+      setStatus('live','INVESTIGATING'); startTimer(); btn.textContent = 'RUNNING';
+    } else { btn.textContent = 'ALREADY RUNNING'; }
+  } catch(e) { btn.disabled = false; btn.textContent = 'RETRY'; }
+}
+
+// ═══════════════════════════════════════════════════
+// SSE
+// ═══════════════════════════════════════════════════
+const es = new EventSource('/events');
+es.onmessage = e => { try { handle(JSON.parse(e.data)); } catch(_){} };
+es.onerror   = () => setStatus('error','DISCONNECTED');
+
+function handle(ev) {
+  const {type, timestamp: ts, data} = ev;
+  switch(type) {
+    case 'agent_start':       onAgentStart(data,ts); break;
+    case 'agent_turn_start':  onAgentTurn(data,ts); break;
+    case 'agent_thought':     onAgentThought(data,ts); break;
+    case 'agent_tool_call':   onToolCall(data,ts); break;
+    case 'agent_tool_result': onToolResult(data,ts); break;
+    case 'agent_text':        onAgentText(data,ts); break;
+    case 'agent_signal':      onAgentSignal(data,ts); break;
+    case 'agent_done':        onAgentDone(data,ts); break;
+    case 'branch_launch':     onBranchLaunch(data,ts); break;
+    case 'branch_start':      onBranchStart(data,ts); break;
+    case 'branch_done':       onBranchDone(data,ts); break;
+    case 'context_node':      onContextNode(data,ts); break;
+    case 'context_fact':      onContextFact(data,ts); break;
+    case 'context_edge':      onContextEdge(data,ts); break;
+    case 'subagent_start':    onSubagentStart(data,ts); break;
+    case 'subagent_done':     onSubagentDone(data,ts); break;
+  }
+}
+
+// ═══════════════════════════════════════════════════
+// AGENT REGISTRY
+// ═══════════════════════════════════════════════════
+function ensureAgent(name, parent=null, hypothesis=null) {
+  if (!agents[name]) {
+    agents[name] = {status:'running', turn:0, parent, hypothesis, tools:[], toolCount:0};
+    updatePills();
+  }
+}
+
+function onAgentStart(data) { ensureAgent(data.agent); setStatus('live','INVESTIGATING'); renderTree(); renderDag(); }
+function onAgentTurn(data)  { ensureAgent(data.agent); agents[data.agent].turn = data.turn; renderTree(); }
+
+function onAgentDone(data) {
+  ensureAgent(data.agent);
+  agents[data.agent].status = 'done';
+  renderTree(); renderDag();
+  const all = Object.values(agents);
+  if (all.length && all.every(a => a.status === 'done')) {
+    setStatus('done','RESOLVED'); clearInterval(elapsedTimer);
+  }
+}
+
+function onBranchStart(data) {
+  ensureAgent(data.agent_name, 'Main-SRE', data.hypothesis);
+  renderTree(); renderDag();
+}
+function onBranchDone(data) {
+  if (agents[data.agent_name]) {
+    agents[data.agent_name].status = data.error ? 'error' : 'done';
+    renderTree(); renderDag();
+  }
+}
+function onSubagentStart(data) {
+  const rb = Object.keys(agents).find(n => n.startsWith('Branch-') && agents[n].status === 'running');
+  ensureAgent(data.agent, rb || 'Main-SRE');
+  renderTree(); renderDag();
+}
+function onSubagentDone(data) {
+  if (agents[data.agent]) { agents[data.agent].status = 'done'; renderTree(); renderDag(); }
+}
+
+// record tool calls per agent
+function recordTool(agentName, toolName) {
+  if (!agents[agentName]) return;
+  agents[agentName].tools.push(toolName);
+  agents[agentName].toolCount = agents[agentName].tools.length;
+  renderTree();
+  if (currentTab === 'dag') renderDag();
+}
+
+// ═══════════════════════════════════════════════════
+// AGENT TREE
+// ═══════════════════════════════════════════════════
+function renderTree() {
+  const c = document.getElementById('agent-tree');
+  const entries = Object.entries(agents);
+  document.getElementById('agent-count').textContent = entries.length;
+  c.innerHTML = '';
+
+  const roots     = entries.filter(([n,a]) => !a.parent || !agents[a.parent]);
+  const branches  = entries.filter(([n,a]) => a.parent && agents[a.parent] && !a.parent.startsWith('Branch-'));
+  const subagents = entries.filter(([n,a]) => a.parent && agents[a.parent] && a.parent.startsWith('Branch-'));
+
+  for (const [name, ag] of roots) {
+    c.appendChild(mkTreeEl(name, ag, ''));
+    for (const [bn, ba] of branches.filter(([n]) => ba.parent === name || agents[bn]?.parent === name)) {
+      if (agents[bn]?.parent !== name) continue;
+      c.appendChild(mkTreeEl(bn, agents[bn], 'child'));
+      for (const [sn, sa] of subagents.filter(([n]) => agents[n]?.parent === bn)) {
+        c.appendChild(mkTreeEl(sn, agents[sn], 'grandchild'));
+      }
+    }
+  }
+}
+
+function mkTreeEl(name, ag, depth) {
+  const div = document.createElement('div');
+  const isActive = agentFilter === name;
+  div.className = `tree-agent ${depth} ${isActive ? 'active-filter' : ''}`;
+  div.onclick = () => setAgentFilter(agentFilter === name ? null : name);
+  div.innerHTML = `
+    <div class="agent-row">
+      <div class="agent-dot ${ag.status}"></div>
+      <div class="agent-name">${esc(name)}</div>
+      <div class="agent-meta">
+        ${ag.toolCount ? `<span class="agent-tools-badge">${ag.toolCount} calls</span>` : ''}
+        <span>T${ag.turn}</span>
+      </div>
+    </div>
+    ${ag.hypothesis ? `<div class="agent-hypothesis">${esc(ag.hypothesis.slice(0,60))}…</div>` : ''}
+  `;
+  return div;
+}
+
+// ═══════════════════════════════════════════════════
+// AGENT FILTER
+// ═══════════════════════════════════════════════════
+function updatePills() {
+  const bar = document.getElementById('agent-pills');
+  bar.innerHTML = '';
+  const allBtn = document.createElement('button');
+  allBtn.className = `agent-pill ${agentFilter === null ? 'active' : ''}`;
+  allBtn.textContent = 'ALL';
+  allBtn.onclick = () => setAgentFilter(null);
+  bar.appendChild(allBtn);
+  for (const name of Object.keys(agents)) {
+    const btn = document.createElement('button');
+    btn.className = `agent-pill ${agentFilter === name ? 'active' : ''}`;
+    btn.textContent = name;
+    btn.onclick = () => setAgentFilter(agentFilter === name ? null : name);
+    bar.appendChild(btn);
+  }
+}
+
+function setAgentFilter(name) {
+  agentFilter = name;
+  updatePills();
+  renderTree();
+  if (currentTab === 'dag') renderDag();
+  applyFilters();
+}
+
+function applyFilters() {
+  const text = document.getElementById('filter-input').value.toLowerCase();
+  document.querySelectorAll('.event-item').forEach(el => {
+    const agentMatch = !agentFilter || el.dataset.agent === agentFilter;
+    const textMatch  = !text || el.textContent.toLowerCase().includes(text);
+    const typeMatch  = !hiddenTypes.has(el.dataset.type);
+    el.classList.toggle('hidden', !(agentMatch && textMatch && typeMatch));
+  });
+  document.getElementById('event-count').textContent =
+    document.querySelectorAll('.event-item:not(.hidden)').length;
+}
+
+function toggleType(type) {
+  if (hiddenTypes.has(type)) {
+    hiddenTypes.delete(type);
+  } else {
+    hiddenTypes.add(type);
+  }
+  // sync chip visual state
+  document.querySelectorAll('.type-chip').forEach(chip => {
+    const chipTypes = chip.getAttribute('onclick').match(/'([^']+)'/g)?.map(s=>s.replace(/'/g,'')) || [];
+    const allOff = chipTypes.every(t => hiddenTypes.has(t));
+    chip.classList.toggle('on', !allOff);
+  });
+  applyFilters();
+}
+
+// ═══════════════════════════════════════════════════
+// GRAPH TAB SWITCHING
+// ═══════════════════════════════════════════════════
+function switchGraphTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.tab-btn').forEach((b,i) => b.classList.toggle('active', i === (tab==='context'?0:1)));
+  document.getElementById('context-graph-tab').classList.toggle('active', tab === 'context');
+  document.getElementById('dag-tab').classList.toggle('active', tab === 'dag');
+  if (tab === 'dag') renderDag();
+}
+
+// ═══════════════════════════════════════════════════
+// CONTEXT GRAPH (D3 force)
+// ═══════════════════════════════════════════════════
+function initCtxGraph() {
+  if (ctxInited) return;
+  ctxInited = true;
+  document.getElementById('graph-empty-state').style.display = 'none';
+
+  const el  = document.getElementById('graph-svg');
+  const svgW = el.clientWidth || 600, svgH = el.clientHeight || 400;
+  const svg = d3.select(el);
+
+  const defs = svg.append('defs');
+  defs.append('marker').attr('id','arrow').attr('viewBox','0 -5 10 10').attr('refX',24)
+    .attr('refY',0).attr('markerWidth',6).attr('markerHeight',6).attr('orient','auto')
+    .append('path').attr('d','M0,-5L10,0L0,5').attr('fill','#253347');
+
+  ctxG = svg.append('g');
+  svg.call(d3.zoom().scaleExtent([0.15,4]).on('zoom', e => ctxG.attr('transform', e.transform)));
+
+  ctxSvg = { svg, w: svgW, h: svgH };
+  ctxSim = d3.forceSimulation([])
+    .force('link',   d3.forceLink([]).id(d=>d.id).distance(130))
+    .force('charge', d3.forceManyBody().strength(-350))
+    .force('center', d3.forceCenter(svgW/2, svgH/2))
+    .force('col',    d3.forceCollide(44))
+    .on('tick', ctxTick);
+}
+
+function onContextNode(data) {
+  initCtxGraph();
+  if (!gNodes.find(n=>n.id===data.asset)) { gNodes.push({id:data.asset,facts:[]}); markActive(data.asset); }
+  updateCtxGraph();
+  document.getElementById('node-count').textContent = `${gNodes.length} nodes · ${gEdges.length} edges`;
+  addEvent('context_node','et-context','CONTEXT', null, `Node created: <strong>${esc(data.asset)}</strong>`);
+}
+function onContextFact(data) {
+  initCtxGraph();
+  let n = gNodes.find(n=>n.id===data.asset);
+  if (!n) { n = {id:data.asset,facts:[]}; gNodes.push(n); }
+  n.facts.push(data.fact);
+  markActive(data.asset);
+  updateCtxGraph();
+  document.getElementById('node-count').textContent = `${gNodes.length} nodes · ${gEdges.length} edges`;
+  addEvent('context_fact','et-context','FACT', null, `<strong>${esc(data.asset)}</strong>: ${esc(data.fact)}`);
+}
+function onContextEdge(data) {
+  initCtxGraph();
+  if (!gEdges.find(e=>e.source===data.source&&e.target===data.target&&e.relationship===data.relationship)) {
+    gEdges.push({source:data.source,target:data.target,relationship:data.relationship});
+  }
+  updateCtxGraph();
+  document.getElementById('node-count').textContent = `${gNodes.length} nodes · ${gEdges.length} edges`;
+  addEvent('context_edge','et-context','EDGE', null,
+    `<strong>${esc(data.source)}</strong> <span style="color:var(--text-dim)">─[${esc(data.relationship)}]→</span> <strong>${esc(data.target)}</strong>`);
+}
+function markActive(id) {
+  recentlyActive.add(id);
+  setTimeout(()=>{ recentlyActive.delete(id); updateCtxGraph(); }, 4000);
+}
+function updateCtxGraph() {
+  if (!ctxInited) return;
+  gEdges.forEach(e => {
+    const sid = typeof e.source==='object' ? e.source.id : e.source;
+    const tid = typeof e.target==='object' ? e.target.id : e.target;
+    if (!gNodes.find(n=>n.id===sid)) gNodes.push({id:sid,facts:[]});
+    if (!gNodes.find(n=>n.id===tid)) gNodes.push({id:tid,facts:[]});
+  });
+
+  const link = ctxG.selectAll('.link-g').data(gEdges, d=>{
+    const s=typeof d.source==='object'?d.source.id:d.source;
+    const t=typeof d.target==='object'?d.target.id:d.target;
+    return `${s}-${t}-${d.relationship}`;
+  });
+  const le = link.enter().append('g').attr('class','link-g');
+  le.append('line').attr('class','g-link');
+  le.append('text').attr('class','g-link-label');
+  link.exit().remove();
+
+  const node = ctxG.selectAll('.node').data(gNodes, d=>d.id);
+  const ne = node.enter().append('g').attr('class','node')
+    .call(d3.drag().on('start',ctxDragStart).on('drag',ctxDragged).on('end',ctxDragEnd))
+    .on('mouseover', ctxShowTip).on('mousemove', moveTip).on('mouseout', hideTip);
+  ne.append('circle').attr('r',12).attr('fill','#0d1117').attr('stroke','#253347');
+  ne.append('circle').attr('class','pulse-ring').attr('r',12).style('display','none');
+  ne.append('text').attr('dy','4px');
+  ne.append('text').attr('class','fc').attr('dy','18px');
+  node.exit().remove();
+
+  ctxG.selectAll('.node').each(function(d) {
+    const active = recentlyActive.has(d.id);
+    const fc = d.facts ? d.facts.length : 0;
+    const r  = Math.max(12, Math.min(26, 12 + fc*2));
+    d3.select(this).select('circle:first-of-type')
+      .transition().duration(350)
+      .attr('r', r)
+      .attr('fill',   active ? 'rgba(249,115,22,0.15)' : '#0d1117')
+      .attr('stroke', active ? '#f97316' : '#253347')
+      .attr('stroke-width', active ? 2 : 1.5);
+    d3.select(this).select('.pulse-ring').style('display', active ? null : 'none');
+    d3.select(this).select('text:not(.fc)').text(d.id.length>14 ? d.id.slice(0,12)+'…' : d.id);
+    d3.select(this).select('text.fc').text(fc > 0 ? `${fc} fact${fc>1?'s':''}` : '');
+  });
+
+  ctxSim.nodes(gNodes);
+  ctxSim.force('link').links(gEdges);
+  ctxSim.alpha(0.3).restart();
+}
+function ctxTick() {
+  if (!ctxInited) return;
+  ctxG.selectAll('.link-g').each(function(d) {
+    const s=d.source, t=d.target;
+    if (!s||!t) return;
+    d3.select(this).select('line').attr('x1',s.x).attr('y1',s.y).attr('x2',t.x).attr('y2',t.y);
+    d3.select(this).select('text').attr('x',(s.x+t.x)/2).attr('y',(s.y+t.y)/2-6).text(d.relationship);
+  });
+  ctxG.selectAll('.node').attr('transform', d=>`translate(${d.x||0},${d.y||0})`);
+}
+function ctxDragStart(e,d) { if(!e.active) ctxSim.alphaTarget(0.3).restart(); d.fx=d.x; d.fy=d.y; }
+function ctxDragged(e,d)   { d.fx=e.x; d.fy=e.y; }
+function ctxDragEnd(e,d)   { if(!e.active) ctxSim.alphaTarget(0); d.fx=null; d.fy=null; }
+
+function ctxShowTip(event, d) {
+  const facts = d.facts || [];
+  showTip(event, d.id,
+    facts.length ? facts.map(f=>`<div class="tt-row">${esc(f)}</div>`).join('') :
+    '<div class="tt-row" style="color:var(--text-dim)">no facts recorded</div>');
+}
+
+// ═══════════════════════════════════════════════════
+// AGENT DAG (D3 tree layout)
+// ═══════════════════════════════════════════════════
+function renderDag() {
+  const keys = Object.keys(agents);
+  if (!keys.length) return;
+
+  document.getElementById('dag-empty-state').style.display = 'none';
+
+  const el   = document.getElementById('dag-svg');
+  const W    = el.clientWidth  || 600;
+  const H    = el.clientHeight || 400;
+
+  // Build hierarchy data
+  function buildTree(name) {
+    const ag = agents[name];
+    const children = keys.filter(k => agents[k].parent === name).map(buildTree);
+    return { name, agent: ag, children };
+  }
+  const roots = keys.filter(k => !agents[k].parent || !agents[agents[k].parent]);
+  // Use first root (Main-SRE), or create synthetic root if multiple
+  let treeData;
+  if (roots.length === 1) {
+    treeData = buildTree(roots[0]);
+  } else {
+    treeData = { name: '__root__', agent: null, children: roots.map(buildTree) };
+  }
+
+  const root     = d3.hierarchy(treeData);
+  const nodeW    = 160, nodeH = 64, padX = 40, padY = 80;
+  const treeLayout = d3.tree().nodeSize([nodeW + padX, nodeH + padY]);
+  treeLayout(root);
+
+  // Shift so everything is centered/visible
+  const xs = root.descendants().map(d=>d.x);
+  const ys = root.descendants().map(d=>d.y);
+  const minX = Math.min(...xs) - nodeW/2 - 20;
+  const maxX = Math.max(...xs) + nodeW/2 + 20;
+  const minY = Math.min(...ys) - nodeH/2 - 20;
+  const maxY = Math.max(...ys) + nodeH/2 + 20;
+  const contentW = maxX - minX, contentH = maxY - minY;
+  const scale = Math.min(1, W / contentW, H / contentH, 1.4);
+  const tx = (W - contentW*scale)/2 - minX*scale;
+  const ty = (H - contentH*scale)/2 - minY*scale;
+
+  // Clear & re-render
+  const svg = d3.select(el);
+  svg.selectAll('*').remove();
+
+  if (!dagInited) {
+    dagInited = true;
+    // add arrow marker
+    svg.append('defs').append('marker').attr('id','arrow-dag').attr('viewBox','0 -5 10 10')
+      .attr('refX',20).attr('refY',0).attr('markerWidth',6).attr('markerHeight',6).attr('orient','auto')
+      .append('path').attr('d','M0,-5L10,0L0,5').attr('fill','#253347');
+  } else {
+    svg.append('defs').append('marker').attr('id','arrow-dag').attr('viewBox','0 -5 10 10')
+      .attr('refX',20).attr('refY',0).attr('markerWidth',6).attr('markerHeight',6).attr('orient','auto')
+      .append('path').attr('d','M0,-5L10,0L0,5').attr('fill','#253347');
+  }
+
+  svg.call(d3.zoom().scaleExtent([0.15,3]).on('zoom', e => g.attr('transform', e.transform)));
+  const g = svg.append('g').attr('transform', `translate(${tx},${ty}) scale(${scale})`);
+
+  const statusColor = s => s==='running' ? '#f97316' : s==='done' ? '#22c55e' : s==='error' ? '#ef4444' : '#334155';
+  const statusFill  = s => s==='running' ? 'rgba(249,115,22,0.08)' : s==='done' ? 'rgba(34,197,94,0.06)' : s==='error' ? 'rgba(239,68,68,0.08)' : '#0d1117';
+
+  // Draw edges first
+  const links = root.links().filter(l => l.source.data.name !== '__root__');
+  g.selectAll('.dag-edge').data(links).enter().append('path')
+    .attr('class', l => {
+      const isActive = agentFilter && (l.source.data.name===agentFilter || l.target.data.name===agentFilter);
+      return `dag-edge${isActive ? ' active-path' : ''}`;
+    })
+    .attr('d', l => {
+      const sx=l.source.x, sy=l.source.y + nodeH/2;
+      const tx2=l.target.x, ty2=l.target.y - nodeH/2;
+      const mid=(sy+ty2)/2;
+      return `M${sx},${sy} C${sx},${mid} ${tx2},${mid} ${tx2},${ty2}`;
+    });
+
+  // Draw nodes
+  const visNodes = root.descendants().filter(d => d.data.name !== '__root__');
+  const nodeG = g.selectAll('.dag-node').data(visNodes).enter().append('g')
+    .attr('class', d => `dag-node${agentFilter===d.data.name?' dag-selected':''}`)
+    .attr('transform', d => `translate(${d.x - nodeW/2}, ${d.y - nodeH/2})`)
+    .on('click', (_, d) => setAgentFilter(agentFilter===d.data.name ? null : d.data.name))
+    .on('mouseover', (event, d) => {
+      const ag = d.data.agent;
+      if (!ag) return;
+      const toolList = [...new Set(ag.tools)].map(t => `<div class="tt-row">${esc(t)}</div>`).join('') || '<div class="tt-row" style="color:var(--text-dim)">no tools called yet</div>';
+      showTip(event, d.data.name, toolList);
+    })
+    .on('mousemove', moveTip)
+    .on('mouseout',  hideTip);
+
+  nodeG.append('rect')
+    .attr('width', nodeW).attr('height', nodeH)
+    .attr('fill', d => statusFill(d.data.agent?.status))
+    .attr('stroke', d => agentFilter===d.data.name ? '#f97316' : statusColor(d.data.agent?.status))
+    .attr('stroke-width', d => agentFilter===d.data.name ? 2.5 : 1.5);
+
+  nodeG.append('text').attr('class','dag-name')
+    .attr('x', nodeW/2).attr('y', 22)
+    .attr('fill', d => statusColor(d.data.agent?.status))
+    .text(d => d.data.name.length>18 ? d.data.name.slice(0,16)+'…' : d.data.name);
+
+  nodeG.append('text').attr('class','dag-sub')
+    .attr('x', nodeW/2).attr('y', 38)
+    .text(d => {
+      const ag = d.data.agent;
+      if (!ag) return '';
+      const tc = ag.toolCount ? `${ag.toolCount} calls` : '';
+      const turn = `T${ag.turn}`;
+      return [tc, turn, ag.status].filter(Boolean).join('  ·  ');
+    });
+
+  nodeG.append('text').attr('class','dag-sub')
+    .attr('x', nodeW/2).attr('y', 52)
+    .attr('font-style','italic')
+    .text(d => {
+      const hyp = d.data.agent?.hypothesis;
+      return hyp ? (hyp.length > 22 ? hyp.slice(0,20)+'…' : hyp) : '';
+    });
+
+  // pulse overlay for running nodes
+  nodeG.filter(d => d.data.agent?.status==='running')
+    .append('rect').attr('class','dag-pulse')
+    .attr('width', nodeW).attr('height', nodeH)
+    .attr('fill','none').attr('stroke','#f97316').attr('stroke-width',2).attr('opacity',0)
+    .style('animation','dag-ring 1.5s infinite');
+}
+
+// inject dag-ring keyframe once
+const dagStyle = document.createElement('style');
+dagStyle.textContent = `@keyframes dag-ring { 0% { opacity:0.7; } 50% { opacity:0; } 100% { opacity:0; } }`;
+document.head.appendChild(dagStyle);
+
+// ═══════════════════════════════════════════════════
+// TOOLTIP
+// ═══════════════════════════════════════════════════
+function showTip(event, title, body) {
+  const t = document.getElementById('tooltip');
+  t.innerHTML = `<div class="tt-title">${esc(title)}</div>${body}`;
+  t.style.display = 'block';
+  moveTip(event);
+}
+function moveTip(event) {
+  const t = document.getElementById('tooltip');
+  const x = event.clientX + 14, y = event.clientY - 16;
+  t.style.left = Math.min(x, window.innerWidth - 320) + 'px';
+  t.style.top  = Math.min(y, window.innerHeight - 200) + 'px';
+}
+function hideTip() { document.getElementById('tooltip').style.display = 'none'; }
+
+// ═══════════════════════════════════════════════════
+// EVENT FEED
+// ═══════════════════════════════════════════════════
+function onAgentThought(data,ts)  { addEvent('thought','et-thought','THOUGHT',data.agent,esc(data.text),ts); }
+function onAgentText(data,ts)     { addEvent('text','et-text','RESPONSE',data.agent,esc(data.text),ts); }
+function onAgentSignal(data,ts)   {
+  addEvent('signal','et-signal','SIGNAL',data.agent,`<strong>${esc(data.signal_type)}</strong>: ${esc(data.message)}`,ts);
+  flashBanner(data.message);
+}
+function onBranchLaunch(data,ts)  {
+  const list = data.hypotheses.map((h,i)=>`${i+1}. ${esc(h)}`).join('\n');
+  addEvent('branch','et-branch','BRANCHES',null,
+    `Launching ${data.count} parallel investigations<pre>${list}</pre>`,ts);
+}
+function onToolCall(data,ts) {
+  ensureAgent(data.agent);
+  recordTool(data.agent, data.tool_name);
+  let args='';
+  try { args = JSON.stringify(data.args,null,2); } catch(_){}
+  addEvent('tool-call','et-tool-call','TOOL CALL',data.agent,
+    `<strong>${esc(data.tool_name)}</strong>${args?`<pre>${esc(args)}</pre>`:''}`,ts);
+}
+function onToolResult(data,ts) {
+  addEvent('tool-result','et-tool-result','RESULT',data.agent,
+    `<strong>${esc(data.tool_name)}</strong>${data.result?`<pre>${esc(data.result)}</pre>`:''}`,ts);
+}
+function onBranchDone(data,ts) {
+  const body = data.error ? `ERROR: ${esc(data.error)}` : (data.result ? `<pre>${esc(data.result.slice(0,200))}</pre>` : '');
+  addEvent('branch','et-branch','BRANCH DONE',data.agent_name,
+    `<strong>${esc(data.hypothesis.slice(0,50))}</strong>${body}`,ts);
+}
+
+function addEvent(type, cssClass, label, agent, body, ts) {
+  eventCount++;
+  const stream = document.getElementById('event-stream');
+  const item   = document.createElement('div');
+  item.className   = 'event-item';
+  item.dataset.agent = agent || '';
+  item.dataset.type  = type;
+
+  const agentBadge = agent
+    ? `<span class="ev-agent" onclick="setAgentFilter(agentFilter==='${agent}'?null:'${agent}')">${esc(agent)}</span>`
+    : '';
+
+  item.innerHTML = `
+    <div class="ev-meta">
+      <span class="ev-type ${cssClass}">${label}</span>
+      ${agentBadge}
+      <span class="ev-time">${fmt(ts)}</span>
+    </div>
+    <div class="ev-body">${body}</div>
+  `;
+
+  stream.insertBefore(item, stream.firstChild);
+
+  // Apply current filters immediately on insert
+  const textFilter = document.getElementById('filter-input').value.toLowerCase();
+  const agentMatch = !agentFilter || agent === agentFilter;
+  const textMatch  = !textFilter || item.textContent.toLowerCase().includes(textFilter);
+  const typeMatch  = !hiddenTypes.has(type);
+  if (!(agentMatch && textMatch && typeMatch)) item.classList.add('hidden');
+
+  const visible = document.querySelectorAll('.event-item:not(.hidden)').length;
+  document.getElementById('event-count').textContent = visible;
+}
+
+// ═══════════════════════════════════════════════════
+// SIGNAL BANNER
+// ═══════════════════════════════════════════════════
+function flashBanner(msg) {
+  const b = document.getElementById('signal-banner');
+  document.getElementById('signal-text').textContent = msg;
+  b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+}
+
+// ═══════════════════════════════════════════════════
+// RESIZE
+// ═══════════════════════════════════════════════════
+window.addEventListener('resize', () => {
+  if (ctxSvg) {
+    const {w,h} = ctxSvg;
+    ctxSim.force('center', d3.forceCenter(w/2,h/2)).alpha(0.1).restart();
+  }
+  if (currentTab === 'dag') renderDag();
+});
+</script>
+</body>
+</html>

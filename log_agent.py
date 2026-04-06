@@ -1,5 +1,10 @@
+import threading
 from google.genai import types
 from agent import Agent
+from event_bus import event_bus
+
+_counter = 0
+_counter_lock = threading.Lock()
 
 # Mock function to simulate reading logs
 def query_logs(service: str, start_time: str, end_time: str, filter_query: str = "") -> str:
@@ -67,11 +72,18 @@ def log_dispatch(tool_call) -> types.Part:
 
 # Function to be called by the main agent
 def ask_log_subagent(query: str) -> str:
+    global _counter
+    with _counter_lock:
+        _counter += 1
+        agent_name = f"Log-Subagent-{_counter}"
+    event_bus.emit("subagent_start", {"agent": agent_name, "query": query})
     log_agent = Agent(
-        name="Log-Subagent",
+        name=agent_name,
         system_instruction="You are a logging expert. Use your query_logs tool to retrieve relevant logs based on the user's request. Summarize the findings.",
         tool_declarations=LOG_TOOL_DECLARATIONS,
         dispatch_func=log_dispatch,
         max_turns=5
     )
-    return log_agent.run(query)
+    result = log_agent.run(query)
+    event_bus.emit("subagent_done", {"agent": agent_name, "result": result[:300]})
+    return result
