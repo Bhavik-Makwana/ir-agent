@@ -1,3 +1,4 @@
+import threading
 from agent import Agent
 from tools import TOOL_DECLARATIONS, dispatch
 from skills import get_available_skills
@@ -7,6 +8,14 @@ INITIAL_MESSAGE = (
     "help me investigate. The alert triggered at 2026-04-05 16:00"
     "Come up with three hypotheses to explore."
 )
+
+def handle_agent_signal(agent, signal):
+    if signal.get('type') == 'merge':
+        print(f"\n[System] Merging external signal into context: {signal.get('message')}\n")
+        agent.add_to_context(f"System Update: {signal.get('message')}")
+    elif signal.get('type') == 'throw':
+        print(f"\n[System] Signal received to abort/throw. Raising to external process: {signal.get('message')}\n")
+        raise Exception(f"External abort signal: {signal.get('message')}")
 
 def main():
     available_skills = get_available_skills()
@@ -30,8 +39,18 @@ def main():
         name="Main-SRE",
         system_instruction=system_instruction,
         tool_declarations=TOOL_DECLARATIONS,
-        dispatch_func=dispatch
+        dispatch_func=dispatch,
+        signal_handler=handle_agent_signal
     )
+
+    # Simulate an asynchronous signal coming in after 5 seconds
+    def send_delayed_signal():
+        main_agent.send_signal({
+            "type": "merge", 
+            "message": "The customer impact has just escalated. VIP customers are reporting checkout failures!"
+        })
+    
+    threading.Timer(5.0, send_delayed_signal).start()
 
     print("Starting investigation...")
     main_agent.run(INITIAL_MESSAGE)
