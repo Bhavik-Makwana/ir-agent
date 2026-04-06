@@ -1,4 +1,7 @@
 import threading
+from dotenv import load_dotenv
+load_dotenv()
+
 from agent import Agent
 from tools import TOOL_DECLARATIONS, dispatch
 from skills import get_available_skills

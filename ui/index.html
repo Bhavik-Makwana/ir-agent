@@ -58,6 +58,29 @@
   #start-btn:hover { background: #fb923c; box-shadow: 0 0 20px rgba(249,115,22,0.6); }
   #start-btn:disabled { background: var(--text-dim); cursor: not-allowed; box-shadow: none; }
 
+  #load-run-wrap { position: relative; }
+  #load-run-btn {
+    font-family: var(--font-disp); font-size: 10px; letter-spacing: 2px; font-weight: 600;
+    color: var(--text-muted); background: none; border: 1px solid var(--border2); padding: 6px 14px; cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  #load-run-btn:hover { color: var(--text); border-color: var(--text-muted); }
+  #runs-dropdown {
+    display: none; position: absolute; right: 0; top: calc(100% + 4px); min-width: 220px;
+    background: var(--bg2); border: 1px solid var(--border2); z-index: 100;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.6);
+  }
+  #runs-dropdown.open { display: block; }
+  .run-item {
+    padding: 7px 12px; font-size: 11px; color: var(--text-muted); cursor: pointer;
+    border-bottom: 1px solid var(--border); transition: background 0.12s;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .run-item:last-child { border-bottom: none; }
+  .run-item:hover { background: rgba(249,115,22,0.08); color: var(--text); }
+  .run-item.empty { color: var(--text-dim); cursor: default; }
+  .run-item.empty:hover { background: none; }
+
   /* ── PANELS ── */
   .panel { border-right: 1px solid var(--border); overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
   .panel:last-child { border-right: none; }
@@ -256,6 +279,10 @@
         <span id="status-text">STANDBY</span>
       </div>
       <div id="elapsed">00:00</div>
+      <div id="load-run-wrap">
+        <button id="load-run-btn" onclick="toggleRunsDropdown()">LOAD RUN ▾</button>
+        <div id="runs-dropdown"></div>
+      </div>
       <button id="start-btn" onclick="startInvestigation()">LAUNCH INVESTIGATION</button>
     </div>
   </header>
@@ -949,6 +976,56 @@ function flashBanner(msg) {
 // ═══════════════════════════════════════════════════
 // RESIZE
 // ═══════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════
+// LOAD RUN
+// ═══════════════════════════════════════════════════
+async function toggleRunsDropdown() {
+  const dd = document.getElementById('runs-dropdown');
+  if (dd.classList.contains('open')) { dd.classList.remove('open'); return; }
+
+  dd.innerHTML = '<div class="run-item empty">Loading…</div>';
+  dd.classList.add('open');
+
+  try {
+    const runs = await fetch('/runs').then(r => r.json());
+    if (!runs.length) {
+      dd.innerHTML = '<div class="run-item empty">No saved runs yet</div>';
+      return;
+    }
+    dd.innerHTML = runs.map(name =>
+      `<div class="run-item" onclick="loadRun('${name}')">${name.replace('.json','')}</div>`
+    ).join('');
+  } catch(e) {
+    dd.innerHTML = '<div class="run-item empty">Failed to load</div>';
+  }
+}
+
+async function loadRun(name) {
+  document.getElementById('runs-dropdown').classList.remove('open');
+  const events = await fetch(`/runs/${name}`).then(r => r.json());
+
+  // Reset UI state
+  Object.keys(agents).forEach(k => delete agents[k]);
+  gNodes.length = 0; gEdges.length = 0;
+  eventCount = 0; agentFilter = null; ctxInited = false;
+  document.getElementById('agent-tree').innerHTML = '';
+  document.getElementById('event-stream').innerHTML = '';
+  document.getElementById('graph-svg').innerHTML = '';
+  document.getElementById('dag-svg').innerHTML = '';
+  document.getElementById('graph-empty-state').style.display = '';
+  document.getElementById('dag-empty-state').style.display = '';
+  updatePills();
+  setStatus('done', `RUN: ${name.replace('.json','')}`);
+
+  events.forEach(ev => handle(ev));
+}
+
+// Close dropdown when clicking outside
+document.addEventListener('click', e => {
+  if (!document.getElementById('load-run-wrap').contains(e.target))
+    document.getElementById('runs-dropdown').classList.remove('open');
+});
+
 window.addEventListener('resize', () => {
   if (ctxSvg) {
     const {w,h} = ctxSvg;

@@ -8,13 +8,6 @@ class ContextGraph:
         self._nodes = {}  # asset_name -> { "facts": [], "metadata": {} }
         self._edges = []  # list of { "source": str, "target": str, "type": str }
 
-    def add_node(self, asset: str, metadata: dict = None) -> str:
-        with self._lock:
-            if asset not in self._nodes:
-                self._nodes[asset] = {"facts": [], "metadata": metadata or {}}
-                return f"Node '{asset}' created."
-            return f"Node '{asset}' already exists."
-
     def update_context(self, asset: str, fact: str) -> str:
         with self._lock:
             is_new = asset not in self._nodes

@@ -1,6 +1,7 @@
 import queue
 import threading
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 
 
@@ -41,6 +42,12 @@ class EventBus:
     def get_history(self) -> list[dict]:
         with self._lock:
             return list(self._history)
+
+    def save(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            history = list(self._history)
+        path.write_text(json.dumps(history, indent=2))
 
 
 event_bus = EventBus()

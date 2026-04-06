@@ -1,8 +1,13 @@
+import asyncio
 import json
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI
+from dotenv import load_dotenv
+load_dotenv()
+
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
@@ -13,12 +18,14 @@ from context import shared_context
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
+RUNS_DIR = Path(__file__).parent / "runs"
+RUNS_DIR.mkdir(exist_ok=True)
+
 _investigation_started = False
 _investigation_lock = threading.Lock()
 
 
 def run_investigation():
-    """Runs the full main.py investigation logic in a background thread."""
     import threading as _threading
     from agent import Agent
     from tools import TOOL_DECLARATIONS, dispatch
@@ -46,8 +53,7 @@ def run_investigation():
         5. Use 'activate_skill' to load specialized instructions for specific tasks.
         6. Call 'resolved' when the investigation is complete.
 
-        When investigating make sure you have a good reason to suggest a root cause/mitigating action.
-        Perform thorough analysis, we care about customer impact as a guidance on how to triage the issue.
+        Perform thorough analysis. We care about customer impact as guidance on how to triage.
 
         {available_skills}
         """
@@ -60,20 +66,20 @@ def run_investigation():
         signal_handler=handle_agent_signal,
     )
 
-    def send_delayed_signal():
-        main_agent.send_signal({
-            "type": "merge",
-            "message": "The customer impact has just escalated. VIP customers are reporting checkout failures!",
-        })
+    _threading.Timer(5.0, lambda: main_agent.send_signal({
+        "type": "merge",
+        "message": "The customer impact has just escalated. VIP customers are reporting checkout failures!",
+    })).start()
 
-    _threading.Timer(5.0, send_delayed_signal).start()
     main_agent.run(INITIAL_MESSAGE)
+
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
+    event_bus.save(RUNS_DIR / f"{ts}.json")
 
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_ui():
-    ui_path = Path(__file__).parent / "ui" / "index.html"
-    return HTMLResponse(content=ui_path.read_text())
+    return HTMLResponse(content=(Path(__file__).parent / "ui" / "index.html").read_text())
 
 
 @app.post("/start")
@@ -83,8 +89,7 @@ async def start_investigation():
         if _investigation_started:
             return JSONResponse({"status": "already_running"})
         _investigation_started = True
-    thread = threading.Thread(target=run_investigation, daemon=True)
-    thread.start()
+    threading.Thread(target=run_investigation, daemon=True).start()
     return JSONResponse({"status": "started"})
 
 
@@ -93,40 +98,47 @@ async def get_graph():
     return JSONResponse(json.loads(shared_context.read_context()))
 
 
+@app.get("/runs")
+async def list_runs():
+    runs = sorted(
+        [f.name for f in RUNS_DIR.glob("*.json")],
+        reverse=True,
+    )
+    return JSONResponse(runs)
+
+
+@app.get("/runs/{name}")
+async def get_run(name: str):
+    path = RUNS_DIR / name
+    if not path.exists() or path.suffix != ".json":
+        raise HTTPException(status_code=404, detail="Run not found")
+    return JSONResponse(json.loads(path.read_text()))
+
+
 @app.get("/events")
 async def sse_events():
     q = event_bus.subscribe()
-
-    # Replay history first so a late-joining browser gets context
     history = event_bus.get_history()
 
     async def generator():
-        # Send history immediately
         for event in history:
             yield f"data: {json.dumps(event)}\n\n"
-        # Then stream live events
         while True:
-            import asyncio
             try:
-                # Non-blocking check with short sleep to keep async loop happy
                 event = await asyncio.get_event_loop().run_in_executor(
                     None, lambda: q.get(timeout=30)
                 )
                 yield f"data: {json.dumps(event)}\n\n"
             except Exception:
-                # timeout or queue closed — send keepalive
                 yield ": keepalive\n\n"
 
     return StreamingResponse(
         generator(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
 if __name__ == "__main__":
-    print("IR Mission Control starting at http://localhost:8080")
+    print("IR Mission Control → http://localhost:8080")
     uvicorn.run(app, host="0.0.0.0", port=8080, log_level="warning")
