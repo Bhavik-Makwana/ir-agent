@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from log_agent import ask_log_subagent
 from context_tools import CONTEXT_TOOL_DECLARATIONS, CONTEXT_AVAILABLE_TOOLS, context_dispatch
 from agent import Agent
+from skills import get_skill
 
 class TimeSeriesData(BaseModel):
     correlation: float = Field(description="correlation with the alerting metric")
@@ -44,6 +45,20 @@ INVESTIGATOR_TOOL_DECLARATIONS = [
             },
             "required": ["query"],
         },
+    },
+    {
+        "name": "activate_skill",
+        "description": "Activates a specialized agent skill by name to receive expert procedural guidance for the current task.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "The name of the skill to activate."
+                },
+            },
+            "required": ["name"],
+        },
     }
 ] + CONTEXT_TOOL_DECLARATIONS
 
@@ -63,6 +78,11 @@ def investigator_dispatch(tool_call) -> types.Part:
         ))
     elif tool_call.name == "ask_log_subagent":
         result = ask_log_subagent(**tool_call.args)
+        return types.Part(function_response=types.FunctionResponse(
+            id=tool_call.id, name=tool_call.name, response={"result": result}
+        ))
+    elif tool_call.name == "activate_skill":
+        result = get_skill(**tool_call.args)
         return types.Part(function_response=types.FunctionResponse(
             id=tool_call.id, name=tool_call.name, response={"result": result}
         ))
