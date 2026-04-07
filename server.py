@@ -14,6 +14,8 @@ import uvicorn
 
 from event_bus import event_bus
 from context import shared_context
+from investigation import run_investigation
+from simulation import set_scenario, SCENARIOS
 
 app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -21,58 +23,11 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 RUNS_DIR = Path(__file__).parent / "runs"
 RUNS_DIR.mkdir(exist_ok=True)
 
-_investigation_started = False
 _investigation_lock = threading.Lock()
+_investigation_running = False
 
 
-def run_investigation():
-    import threading as _threading
-    from agent import Agent
-    from tools import TOOL_DECLARATIONS, dispatch
-    from skills import get_available_skills
-
-    INITIAL_MESSAGE = (
-        "I received an alert saying I'm getting a lot of 500 errors on my billing service, "
-        "help me investigate. The alert triggered at 2026-04-05 16:00 "
-        "Come up with three hypotheses to explore."
-    )
-
-    def handle_agent_signal(agent, signal):
-        if signal.get("type") == "merge":
-            agent.add_to_context(f"System Update: {signal.get('message')}")
-        elif signal.get("type") == "throw":
-            raise Exception(f"External abort signal: {signal.get('message')}")
-
-    available_skills = get_available_skills()
-    system_instruction = f"""You are a senior SRE at Google.
-        When investigating an issue:
-        1. Use 'explore_hypotheses' to launch parallel investigations.
-        2. Use 'update_context' to record facts about assets.
-        3. Use 'add_edge' to map dependencies (e.g., 'billing-service' depends_on 'billing-db').
-        4. Use 'read_context' to review the entire graph (nodes and edges) to identify root causes.
-        5. Use 'activate_skill' to load specialized instructions for specific tasks.
-        6. Call 'resolved' when the investigation is complete.
-
-        Perform thorough analysis. We care about customer impact as guidance on how to triage.
-
-        {available_skills}
-        """
-
-    main_agent = Agent(
-        name="Main-SRE",
-        system_instruction=system_instruction,
-        tool_declarations=TOOL_DECLARATIONS,
-        dispatch_func=dispatch,
-        signal_handler=handle_agent_signal,
-    )
-
-    _threading.Timer(5.0, lambda: main_agent.send_signal({
-        "type": "merge",
-        "message": "The customer impact has just escalated. VIP customers are reporting checkout failures!",
-    })).start()
-
-    main_agent.run(INITIAL_MESSAGE)
-
+def _save_run():
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
     event_bus.save(RUNS_DIR / f"{ts}.json")
 
@@ -83,14 +38,38 @@ async def serve_ui():
 
 
 @app.post("/start")
-async def start_investigation():
-    global _investigation_started
+async def start_investigation(scenario: str = "db_connection_exhaustion"):
+    global _investigation_running
+
+    if scenario not in SCENARIOS:
+        raise HTTPException(status_code=400, detail=f"Unknown scenario. Available: {list(SCENARIOS)}")
+
     with _investigation_lock:
-        if _investigation_started:
+        if _investigation_running:
             return JSONResponse({"status": "already_running"})
-        _investigation_started = True
-    threading.Thread(target=run_investigation, daemon=True).start()
-    return JSONResponse({"status": "started"})
+        _investigation_running = True
+
+    set_scenario(scenario)
+
+    def _run():
+        global _investigation_running
+        try:
+            run_investigation(on_complete=lambda _: _save_run())
+        finally:
+            with _investigation_lock:
+                _investigation_running = False
+
+    threading.Thread(target=_run, daemon=True).start()
+    return JSONResponse({"status": "started", "scenario": scenario})
+
+
+@app.get("/status")
+async def get_status():
+    return JSONResponse({
+        "running": _investigation_running,
+        "has_findings": shared_context.has_findings,
+        "findings": shared_context.findings,
+    })
 
 
 @app.get("/graph")
@@ -98,12 +77,17 @@ async def get_graph():
     return JSONResponse(json.loads(shared_context.read_context()))
 
 
+@app.get("/scenarios")
+async def list_scenarios():
+    return JSONResponse([
+        {"name": s.name, "description": s.description}
+        for s in SCENARIOS.values()
+    ])
+
+
 @app.get("/runs")
 async def list_runs():
-    runs = sorted(
-        [f.name for f in RUNS_DIR.glob("*.json")],
-        reverse=True,
-    )
+    runs = sorted([f.name for f in RUNS_DIR.glob("*.json")], reverse=True)
     return JSONResponse(runs)
 
 
@@ -123,11 +107,10 @@ async def sse_events():
     async def generator():
         for event in history:
             yield f"data: {json.dumps(event)}\n\n"
+        loop = asyncio.get_running_loop()
         while True:
             try:
-                event = await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: q.get(timeout=30)
-                )
+                event = await loop.run_in_executor(None, lambda: q.get(timeout=30))
                 yield f"data: {json.dumps(event)}\n\n"
             except Exception:
                 yield ": keepalive\n\n"

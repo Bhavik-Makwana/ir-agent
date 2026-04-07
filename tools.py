@@ -1,64 +1,185 @@
-import random
 import concurrent.futures
+import logging
 
 from google.genai import types
-from pydantic import BaseModel, Field
-
 from log_agent import ask_log_subagent
 from context_tools import CONTEXT_TOOL_DECLARATIONS, CONTEXT_AVAILABLE_TOOLS, context_dispatch
+from context import shared_context
 from agent import Agent
 from skills import get_skill
 from event_bus import event_bus
+from simulation import check_graph as sim_check_graph, check_recent_deployments as sim_check_deployments
+
+logger = logging.getLogger(__name__)
 
 
-class TimeSeriesData(BaseModel):
-    correlation: float = Field(description="correlation with the alerting metric")
-    stddev: float = Field(description="Stddev from the alerting metric")
+# ---------------------------------------------------------------------------
+# Data models
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Tool implementations
+# ---------------------------------------------------------------------------
+
+def check_graph(graph_name: str, start_time: str, end_time: str) -> dict:
+    return sim_check_graph(graph_name, start_time, end_time)
 
 
-def check_graph(graph_name: str, start_time: str, end_time: str) -> TimeSeriesData:
-    return TimeSeriesData(
-        correlation=random.uniform(0.5, 0.7),
-        stddev=random.uniform(0.1, 0.3),
+def check_recent_deployments(service: str = "", hours_back: int = 24) -> str:
+    return sim_check_deployments(service=service, hours_back=hours_back)
+
+
+def _run_challenger(report: dict) -> dict:
+    """
+    Spin up a Challenger agent that evaluates the quality of the incident report.
+    Returns {"verdict": "pass"|"fail", "critique": str}.
+    """
+    context_snapshot = shared_context.read_context()
+
+    challenger = Agent(
+        name="Challenger",
+        system_instruction=(
+            "You are a rigorous incident review board evaluating an investigator's report.\n\n"
+            "Evaluate the report on these criteria:\n"
+            "1. Root cause: Is it specific enough? Is causality established, not just correlation?\n"
+            "2. Evidence: Does the evidence in the context graph actually support the root cause?\n"
+            "3. Gaps: Were any plausible alternative causes not investigated or ruled out?\n"
+            "4. Mitigation: Is the proposed mitigation directly addressing the stated root cause? "
+            "Is it actionable?\n\n"
+            "Respond in this EXACT format (no other text):\n"
+            "VERDICT: pass\n"
+            "CRITIQUE: <brief assessment of report quality>\n\n"
+            "OR:\n\n"
+            "VERDICT: fail\n"
+            "CRITIQUE: <specific gaps the investigator must address before resubmitting>"
+        ),
+        tool_declarations=[],
+        dispatch_func=lambda tc: types.Part(
+            function_response=types.FunctionResponse(id=tc.id, name=tc.name, response={})
+        ),
+        max_turns=3,
     )
 
+    prompt = (
+        f"Incident report:\n"
+        f"Root cause: {report.get('root_cause')}\n"
+        f"Evidence: {report.get('evidence')}\n"
+        f"Affected services: {report.get('affected_services')}\n"
+        f"Customer impact: {report.get('customer_impact')}\n"
+        f"Mitigation: {report.get('mitigation')}\n\n"
+        f"Context graph accumulated during investigation:\n{context_snapshot}"
+    )
 
-def resolved():
-    return True
+    event_bus.emit("challenger_start", {"report": {k: str(v)[:200] for k, v in report.items()}})
+    raw = challenger.run(prompt)
+    event_bus.emit("challenger_done", {"raw": raw[:400]})
 
+    verdict = "fail"
+    critique = raw
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped.upper().startswith("VERDICT:"):
+            verdict = "pass" if "pass" in stripped.lower() else "fail"
+        if stripped.upper().startswith("CRITIQUE:"):
+            critique = stripped.split(":", 1)[1].strip()
+
+    return {"verdict": verdict, "critique": critique}
+
+
+def submit_findings(
+    root_cause: str,
+    evidence: str,
+    affected_services: str,
+    customer_impact: str,
+    mitigation: str,
+) -> str:
+    """
+    Called when the investigator has identified the root cause and is ready to
+    submit a mitigation recommendation. Routes through the Challenger review board.
+    """
+    report = {
+        "root_cause": root_cause,
+        "evidence": evidence,
+        "affected_services": affected_services,
+        "customer_impact": customer_impact,
+        "mitigation": mitigation,
+    }
+    event_bus.emit("findings_proposed", {"report": {k: v[:200] for k, v in report.items()}})
+    result = _run_challenger(report)
+
+    if result["verdict"] == "pass":
+        shared_context.set_findings(report)
+        return (
+            f"Report ACCEPTED by the review board.\n"
+            f"Review note: {result['critique']}\n\n"
+            f"Your findings have been recorded. Investigation complete."
+        )
+    else:
+        return (
+            f"Report REJECTED by the review board. Address the following before resubmitting:\n"
+            f"{result['critique']}\n\n"
+            f"Continue investigating and call 'submit_findings' again once gaps are addressed."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Tool declarations
+# ---------------------------------------------------------------------------
 
 INVESTIGATOR_TOOL_DECLARATIONS = [
     {
-        "name": "check_graph",
-        "description": "get the timeseries data for an observability graph in system health monitoring",
+        "name": "check_recent_deployments",
+        "description": (
+            "Check the deployment history for one or all services. "
+            "Always call this early — recent deployments are a common root cause. "
+            "Leave service empty to get all recent deployments."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
-                "graph_name": {"type": "string", "description": "The graph to retrieve data for"},
-                "start_time": {"type": "string", "description": "when to start looking at the timeseries data from in the format YYYY-MM-DD HH:MM"},
-                "end_time": {"type": "string", "description": "when to stop looking at the timeseries data from in the format YYYY-MM-DD HH:MM"},
+                "service":    {"type": "string", "description": "Service name to filter by, or leave empty for all services"},
+                "hours_back": {"type": "integer", "description": "How many hours of history to look back (default 24)"},
+            },
+        },
+    },
+    {
+        "name": "check_graph",
+        "description": (
+            "Get timeseries anomaly data for an observability graph. "
+            "Use this to check metrics like error_rate, latency, connection counts, etc. "
+            "Graph name format: '<service>.<metric>' e.g. 'billing-service.error_rate'."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "graph_name": {"type": "string", "description": "The graph to retrieve (e.g. 'billing-db.active_connections')"},
+                "start_time": {"type": "string", "description": "Start time YYYY-MM-DD HH:MM"},
+                "end_time":   {"type": "string", "description": "End time YYYY-MM-DD HH:MM"},
             },
             "required": ["graph_name", "start_time", "end_time"],
         },
     },
     {
         "name": "ask_log_subagent",
-        "description": "Ask the logging expert subagent to investigate logs. Provide a detailed query including the service, timeframe, and what to look for.",
+        "description": (
+            "Delegate log investigation to the logging expert subagent. "
+            "Provide a detailed query including service name, timeframe, and what to look for."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "The request for the log subagent (e.g., 'Check the logs for billing service around 2026-04-05 16:00 for 500 errors')"},
+                "query": {"type": "string", "description": "Detailed request (e.g. 'Check billing-service logs around 2026-04-05 16:00 for 500 errors and timeouts')"},
             },
             "required": ["query"],
         },
     },
     {
         "name": "activate_skill",
-        "description": "Activates a specialized agent skill by name to receive expert procedural guidance for the current task.",
+        "description": "Load specialized procedural guidance for the current task by skill name.",
         "parameters": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "The name of the skill to activate."},
+                "name": {"type": "string", "description": "Skill name to activate."},
             },
             "required": ["name"],
         },
@@ -67,23 +188,37 @@ INVESTIGATOR_TOOL_DECLARATIONS = [
 
 TOOL_DECLARATIONS = INVESTIGATOR_TOOL_DECLARATIONS + [
     {
-        "name": "resolved",
-        "description": "Call when the investigation is complete or no meaningful further action can be taken",
-        "parameters": {"type": "object"},
-    },
-    {
-        "name": "explore_hypotheses",
-        "description": "Explore multiple hypotheses in parallel. Provide a list of specific investigations to run concurrently.",
+        "name": "submit_findings",
+        "description": (
+            "Submit your incident report once you have identified the root cause and can recommend "
+            "a mitigation. Your report will be reviewed by a challenge board. "
+            "Do NOT call this until you have checked both logs and metrics for implicated services."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
-                "hypotheses": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "A list of hypotheses or tasks to investigate concurrently.",
+                "root_cause": {
+                    "type": "string",
+                    "description": "Specific root cause — what failed, why, and when it started.",
+                },
+                "evidence": {
+                    "type": "string",
+                    "description": "Concrete evidence supporting the root cause: log lines, metric values, timestamps.",
+                },
+                "affected_services": {
+                    "type": "string",
+                    "description": "Comma-separated list of affected services and how each is impacted.",
+                },
+                "customer_impact": {
+                    "type": "string",
+                    "description": "What customers are experiencing right now.",
+                },
+                "mitigation": {
+                    "type": "string",
+                    "description": "Actionable steps to mitigate the issue. Be specific — commands, config changes, rollbacks.",
                 },
             },
-            "required": ["hypotheses"],
+            "required": ["root_cause", "evidence", "affected_services", "customer_impact", "mitigation"],
         },
     },
 ]
@@ -92,6 +227,10 @@ INVESTIGATOR_AVAILABLE_TOOLS = {d["name"] for d in INVESTIGATOR_TOOL_DECLARATION
 AVAILABLE_TOOLS = {d["name"] for d in TOOL_DECLARATIONS}
 
 
+# ---------------------------------------------------------------------------
+# Dispatch helpers
+# ---------------------------------------------------------------------------
+
 def _part(tool_call, response: dict) -> types.Part:
     return types.Part(function_response=types.FunctionResponse(
         id=tool_call.id, name=tool_call.name, response=response,
@@ -99,14 +238,14 @@ def _part(tool_call, response: dict) -> types.Part:
 
 
 INVESTIGATOR_HANDLERS = {
-    "check_graph":      lambda tc: _part(tc, {"result": check_graph(**tc.args).model_dump()}),
-    "ask_log_subagent": lambda tc: _part(tc, {"result": ask_log_subagent(**tc.args)}),
-    "activate_skill":   lambda tc: _part(tc, {"result": get_skill(**tc.args)}),
+    "check_recent_deployments": lambda tc: _part(tc, {"result": check_recent_deployments(**dict(tc.args))}),
+    "check_graph":              lambda tc: _part(tc, {"result": check_graph(**dict(tc.args))}),
+    "ask_log_subagent":         lambda tc: _part(tc, {"result": ask_log_subagent(**dict(tc.args))}),
+    "activate_skill":           lambda tc: _part(tc, {"result": get_skill(**dict(tc.args))}),
 }
 
 MAIN_HANDLERS = {
-    "resolved":           lambda tc: _part(tc, {"result": resolved()}),
-    "explore_hypotheses": lambda tc: _part(tc, {"result": explore_hypotheses(**tc.args)}),
+    "submit_findings": lambda tc: _part(tc, {"result": submit_findings(**dict(tc.args))}),
 }
 
 
@@ -126,21 +265,33 @@ def dispatch(tool_call) -> types.Part:
     return _part(tool_call, {"error": f"Unknown tool: {tool_call.name}"})
 
 
+# ---------------------------------------------------------------------------
+# Branch agent runner
+# ---------------------------------------------------------------------------
+
 def run_single_branch(index: int, hypothesis: str) -> tuple[str, str]:
-    agent_name = f"Branch-{index}-{hypothesis[:10]}"
+    agent_name = f"Branch-{index}-{hypothesis[:20].strip()}"
     event_bus.emit("branch_start", {"hypothesis": hypothesis, "agent_name": agent_name})
+
     branch_agent = Agent(
         name=agent_name,
         system_instruction=(
-            "You are an investigator looking into a specific hypothesis. Use your tools to find evidence. "
-            "IMPORTANT: Use update_context to record your findings for the shared context graph. "
-            "Return a brief summary of what you found."
+            "You are an investigator examining a specific hypothesis. "
+            "Use your tools to gather evidence. "
+            "Record every finding with update_context and map dependencies with add_edge. "
+            "Investigate until you have confirmed OR ruled out the hypothesis. "
+            "Return a concise summary: what you found, what it means, and your confidence."
         ),
         tool_declarations=INVESTIGATOR_TOOL_DECLARATIONS,
         dispatch_func=investigator_dispatch,
-        max_turns=5,
+        max_turns=8,
     )
+
+    # Branches run a single bounded session — they investigate one hypothesis and return.
+    # Only the main agent loops via run_until_resolved.
     result = branch_agent.run(hypothesis)
+
+    event_bus.emit("branch_done", {"hypothesis": hypothesis, "agent_name": agent_name, "result": result[:300]})
     return agent_name, f"### Results for: {hypothesis}\n{result}\n"
 
 
@@ -159,10 +310,13 @@ def explore_hypotheses(hypotheses: list[str]) -> str:
             try:
                 agent_name, data = future.result()
                 results.append(data)
-                event_bus.emit("branch_done", {"hypothesis": hyp, "agent_name": agent_name, "result": data[:300]})
             except Exception as exc:
                 results.append(f"### Results for: {hyp}\nBranch failed: {exc}\n")
-                event_bus.emit("branch_done", {"hypothesis": hyp, "agent_name": f"Branch-?-{hyp[:10]}", "error": str(exc)})
+                event_bus.emit("branch_done", {
+                    "hypothesis": hyp,
+                    "agent_name": f"Branch-?",
+                    "error": str(exc),
+                })
 
     event_bus.emit("branch_all_done", {"count": len(hypotheses)})
     return "\n".join(results)

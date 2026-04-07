@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 _client: genai.Client | None = None
 
+
 def _get_client() -> genai.Client:
     global _client
     if _client is None:
@@ -25,7 +26,7 @@ class Agent:
         tool_declarations: list,
         dispatch_func: callable,
         max_turns: int = 10,
-        model: str = "gemini-3-flash-preview",
+        model: str = "gemini-3-flash-preview", # Do not change
         signal_handler: callable = None,
     ):
         self.name = name
@@ -55,11 +56,13 @@ class Agent:
         self.signal_queue.put(signal)
 
     def run(self, message: str) -> str:
+        """Run a single bounded session (up to max_turns). Returns the final text response."""
         event_bus.emit("agent_start", {"agent": self.name, "message": message})
         self.contents = [types.Content(role="user", parts=[types.Part(text=message)])]
         final_response_text = ""
 
         for turn in range(self.max_turns):
+            # Drain any queued signals before each turn
             while not self.signal_queue.empty():
                 try:
                     signal = self.signal_queue.get_nowait()
@@ -136,8 +139,50 @@ class Agent:
         event_bus.emit("agent_done", {"agent": self.name, "result": "Max turns reached."})
         return final_response_text or "Max turns reached without a final answer."
 
+    def run_until_resolved(
+        self,
+        message: str,
+        is_resolved_fn: callable,
+        context_getter: callable,
+        max_restarts: int = 5,
+    ) -> str:
+        """
+        Run repeatedly, re-seeding with the accumulated context graph after each
+        bounded session, until is_resolved_fn() returns True or max_restarts is hit.
+        """
+        current_message = message
+        result = ""
+
+        for restart in range(max_restarts):
+            if restart > 0:
+                ctx_summary = context_getter()
+                current_message = (
+                    f"INVESTIGATION CHECKPOINT — session {restart + 1} of {max_restarts}.\n\n"
+                    f"Your previous session ended before the investigation was resolved. "
+                    f"Below is everything accumulated so far in the shared context graph. "
+                    f"Read it carefully, identify what is still unknown or unconfirmed, "
+                    f"and continue investigating those gaps. "
+                    f"Do NOT re-investigate facts already in the graph. "
+                    f"When you have sufficient evidence, call 'resolved' with your full conclusion.\n\n"
+                    f"Accumulated context graph:\n{ctx_summary}"
+                )
+                event_bus.emit("agent_restart", {
+                    "agent": self.name,
+                    "restart": restart,
+                    "max_restarts": max_restarts,
+                })
+
+            result = self.run(current_message)
+
+            if is_resolved_fn():
+                break
+
+        return result
+
     def add_to_context(self, message: str):
         """Inject an external message into the agent's conversation mid-run."""
+        # thought_signature must be cleared when mutating history — the Gemini API
+        # rejects replayed thought parts that still carry their original signature.
         for content in self.contents:
             if content.role == "model":
                 for part in content.parts:

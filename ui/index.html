@@ -182,14 +182,15 @@
   #feed-toolbar input:focus { border-color: var(--amber); }
   #feed-toolbar input::placeholder { color: var(--text-dim); }
 
-  #agent-pills { display: flex; flex-wrap: wrap; gap: 4px; }
-  .agent-pill {
-    font-family: var(--font-disp); font-size: 8px; letter-spacing: 1px; padding: 2px 8px;
-    border: 1px solid var(--border2); background: transparent; color: var(--text-muted);
-    cursor: pointer; transition: all 0.15s; white-space: nowrap;
+  #agent-filter-select {
+    width: 100%; background: var(--bg3); border: 1px solid var(--border2); color: var(--text);
+    font-family: var(--font-mono); font-size: 11px; padding: 4px 8px; outline: none; cursor: pointer;
+    appearance: none; -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%2364748b'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 8px center;
   }
-  .agent-pill:hover { border-color: var(--text-muted); color: var(--text); }
-  .agent-pill.active { border-color: var(--amber); color: var(--amber); background: rgba(249,115,22,0.1); }
+  #agent-filter-select:focus { border-color: var(--amber); }
+  #agent-filter-select option { background: var(--bg2); color: var(--text); }
 
   #type-chips { display: flex; flex-wrap: wrap; gap: 3px; padding-top: 2px; border-top: 1px solid var(--border); margin-top: 2px; }
   .type-chip {
@@ -336,9 +337,9 @@
     </div>
     <div id="feed-toolbar">
       <input type="text" id="filter-input" placeholder="search events..." oninput="applyFilters()">
-      <div id="agent-pills">
-        <button class="agent-pill active" onclick="setAgentFilter(null)">ALL</button>
-      </div>
+      <select id="agent-filter-select" onchange="setAgentFilter(this.value || null)">
+        <option value="">ALL AGENTS</option>
+      </select>
       <div id="type-chips">
         <button class="type-chip tc-thought"     onclick="toggleType('thought')"    >THOUGHT</button>
         <button class="type-chip tc-tool-call on" onclick="toggleType('tool-call')"  >TOOL CALL</button>
@@ -447,9 +448,14 @@ function handle(ev) {
     case 'branch_done':       onBranchDone(data,ts); break;
     case 'context_node':      onContextNode(data,ts); break;
     case 'context_fact':      onContextFact(data,ts); break;
-    case 'context_edge':      onContextEdge(data,ts); break;
-    case 'subagent_start':    onSubagentStart(data,ts); break;
-    case 'subagent_done':     onSubagentDone(data,ts); break;
+    case 'context_edge':           onContextEdge(data,ts); break;
+    case 'subagent_start':         onSubagentStart(data,ts); break;
+    case 'subagent_done':          onSubagentDone(data,ts); break;
+    case 'findings_proposed':      onFindingsProposed(data,ts); break;
+    case 'challenger_start':       onChallengerStart(data,ts); break;
+    case 'challenger_done':        onChallengerDone(data,ts); break;
+    case 'findings_submitted':     onFindingsSubmitted(data,ts); break;
+    case 'investigation_complete': onInvestigationComplete(data,ts); break;
   }
 }
 
@@ -458,8 +464,8 @@ function handle(ev) {
 // ═══════════════════════════════════════════════════
 function ensureAgent(name, parent=null, hypothesis=null) {
   if (!agents[name]) {
-    agents[name] = {status:'running', turn:0, parent, hypothesis, tools:[], toolCount:0};
-    updatePills();
+    agents[name] = {status:'running', turn:0, parent, hypothesis, toolCalls:[], toolCount:0};
+    updateAgentSelect();
   }
 }
 
@@ -495,11 +501,11 @@ function onSubagentDone(data) {
   if (agents[data.agent]) { agents[data.agent].status = 'done'; renderTree(); renderDag(); }
 }
 
-// record tool calls per agent
-function recordTool(agentName, toolName) {
+// record tool calls per agent — store full call+result data for DAG
+function recordTool(agentName, toolName, args) {
   if (!agents[agentName]) return;
-  agents[agentName].tools.push(toolName);
-  agents[agentName].toolCount = agents[agentName].tools.length;
+  agents[agentName].toolCalls.push({name: toolName, args: args || {}, result: null});
+  agents[agentName].toolCount = agents[agentName].toolCalls.length;
   renderTree();
   if (currentTab === 'dag') renderDag();
 }
@@ -551,26 +557,26 @@ function mkTreeEl(name, ag, depth) {
 // ═══════════════════════════════════════════════════
 // AGENT FILTER
 // ═══════════════════════════════════════════════════
-function updatePills() {
-  const bar = document.getElementById('agent-pills');
-  bar.innerHTML = '';
-  const allBtn = document.createElement('button');
-  allBtn.className = `agent-pill ${agentFilter === null ? 'active' : ''}`;
-  allBtn.textContent = 'ALL';
-  allBtn.onclick = () => setAgentFilter(null);
-  bar.appendChild(allBtn);
+function updateAgentSelect() {
+  const sel = document.getElementById('agent-filter-select');
+  const current = sel.value;
+  sel.innerHTML = '<option value="">ALL AGENTS</option>';
   for (const name of Object.keys(agents)) {
-    const btn = document.createElement('button');
-    btn.className = `agent-pill ${agentFilter === name ? 'active' : ''}`;
-    btn.textContent = name;
-    btn.onclick = () => setAgentFilter(agentFilter === name ? null : name);
-    bar.appendChild(btn);
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    if (name === current) opt.selected = true;
+    sel.appendChild(opt);
   }
+  // restore selection if agentFilter is set
+  if (agentFilter) sel.value = agentFilter;
 }
 
 function setAgentFilter(name) {
-  agentFilter = name;
-  updatePills();
+  agentFilter = name || null;
+  const sel = document.getElementById('agent-filter-select');
+  sel.value = agentFilter || '';
+  updateAgentSelect();
   renderTree();
   if (currentTab === 'dag') renderDag();
   applyFilters();
@@ -744,141 +750,206 @@ function ctxShowTip(event, d) {
 }
 
 // ═══════════════════════════════════════════════════
-// AGENT DAG (D3 tree layout)
+// AGENT DAG — execution trace (swimlane per agent)
 // ═══════════════════════════════════════════════════
-function renderDag() {
-  const keys = Object.keys(agents);
-  if (!keys.length) return;
 
+const TOOL_COLOR = {
+  check_recent_deployments: '#06b6d4',
+  check_graph:              '#06b6d4',
+  ask_log_subagent:         '#a855f7',
+  query_logs:               '#a855f7',
+  activate_skill:           '#3b82f6',
+  update_context:           '#22c55e',
+  add_edge:                 '#22c55e',
+  read_context:             '#22c55e',
+  submit_findings:          '#f97316',
+  explore_hypotheses:       '#f97316',
+};
+function toolColor(name) { return TOOL_COLOR[name] || '#64748b'; }
+
+function renderDag() {
+  const agentNames = Object.keys(agents);
+  if (!agentNames.length) return;
   document.getElementById('dag-empty-state').style.display = 'none';
 
-  const el   = document.getElementById('dag-svg');
-  const W    = el.clientWidth  || 600;
-  const H    = el.clientHeight || 400;
-
-  // Build hierarchy data
-  function buildTree(name) {
-    const ag = agents[name];
-    const children = keys.filter(k => agents[k].parent === name).map(buildTree);
-    return { name, agent: ag, children };
-  }
-  const roots = keys.filter(k => !agents[k].parent || !agents[agents[k].parent]);
-  // Use first root (Main-SRE), or create synthetic root if multiple
-  let treeData;
-  if (roots.length === 1) {
-    treeData = buildTree(roots[0]);
-  } else {
-    treeData = { name: '__root__', agent: null, children: roots.map(buildTree) };
-  }
-
-  const root     = d3.hierarchy(treeData);
-  const nodeW    = 160, nodeH = 64, padX = 40, padY = 80;
-  const treeLayout = d3.tree().nodeSize([nodeW + padX, nodeH + padY]);
-  treeLayout(root);
-
-  // Shift so everything is centered/visible
-  const xs = root.descendants().map(d=>d.x);
-  const ys = root.descendants().map(d=>d.y);
-  const minX = Math.min(...xs) - nodeW/2 - 20;
-  const maxX = Math.max(...xs) + nodeW/2 + 20;
-  const minY = Math.min(...ys) - nodeH/2 - 20;
-  const maxY = Math.max(...ys) + nodeH/2 + 20;
-  const contentW = maxX - minX, contentH = maxY - minY;
-  const scale = Math.min(1, W / contentW, H / contentH, 1.4);
-  const tx = (W - contentW*scale)/2 - minX*scale;
-  const ty = (H - contentH*scale)/2 - minY*scale;
-
-  // Clear & re-render
+  const el = document.getElementById('dag-svg');
   const svg = d3.select(el);
   svg.selectAll('*').remove();
 
-  if (!dagInited) {
-    dagInited = true;
-    // add arrow marker
-    svg.append('defs').append('marker').attr('id','arrow-dag').attr('viewBox','0 -5 10 10')
-      .attr('refX',20).attr('refY',0).attr('markerWidth',6).attr('markerHeight',6).attr('orient','auto')
-      .append('path').attr('d','M0,-5L10,0L0,5').attr('fill','#253347');
-  } else {
-    svg.append('defs').append('marker').attr('id','arrow-dag').attr('viewBox','0 -5 10 10')
-      .attr('refX',20).attr('refY',0).attr('markerWidth',6).attr('markerHeight',6).attr('orient','auto')
-      .append('path').attr('d','M0,-5L10,0L0,5').attr('fill','#253347');
-  }
+  // Arrow marker
+  svg.append('defs').append('marker')
+    .attr('id','arrow-dag').attr('viewBox','0 -4 8 8')
+    .attr('refX',7).attr('refY',0)
+    .attr('markerWidth',5).attr('markerHeight',5).attr('orient','auto')
+    .append('path').attr('d','M0,-4L8,0L0,4').attr('fill','#253347');
 
-  svg.call(d3.zoom().scaleExtent([0.15,3]).on('zoom', e => g.attr('transform', e.transform)));
-  const g = svg.append('g').attr('transform', `translate(${tx},${ty}) scale(${scale})`);
+  const g = svg.append('g');
+  svg.call(d3.zoom().scaleExtent([0.1, 3]).on('zoom', e => g.attr('transform', e.transform)));
 
-  const statusColor = s => s==='running' ? '#f97316' : s==='done' ? '#22c55e' : s==='error' ? '#ef4444' : '#334155';
-  const statusFill  = s => s==='running' ? 'rgba(249,115,22,0.08)' : s==='done' ? 'rgba(34,197,94,0.06)' : s==='error' ? 'rgba(239,68,68,0.08)' : '#0d1117';
+  // Layout constants
+  const LANE_PAD_TOP = 14;
+  const AGENT_W = 110, AGENT_H = 44;
+  const NODE_W = 90,  NODE_H = 36;
+  const H_GAP = 10;   // gap between tool nodes
+  const V_GAP = 28;   // gap between lanes
+  const LANE_H = NODE_H + LANE_PAD_TOP * 2;
+  const START_X = AGENT_W + 24;
 
-  // Draw edges first
-  const links = root.links().filter(l => l.source.data.name !== '__root__');
-  g.selectAll('.dag-edge').data(links).enter().append('path')
-    .attr('class', l => {
-      const isActive = agentFilter && (l.source.data.name===agentFilter || l.target.data.name===agentFilter);
-      return `dag-edge${isActive ? ' active-path' : ''}`;
-    })
-    .attr('d', l => {
-      const sx=l.source.x, sy=l.source.y + nodeH/2;
-      const tx2=l.target.x, ty2=l.target.y - nodeH/2;
-      const mid=(sy+ty2)/2;
-      return `M${sx},${sy} C${sx},${mid} ${tx2},${mid} ${tx2},${ty2}`;
+  // Sort agents: roots first, then children
+  const sorted = [
+    ...agentNames.filter(n => !agents[n].parent || !agents[agents[n].parent]),
+    ...agentNames.filter(n =>  agents[n].parent &&  agents[agents[n].parent]),
+  ];
+
+  let currentY = 16;
+
+  sorted.forEach(agentName => {
+    const ag = agents[agentName];
+    const calls = ag.toolCalls || [];
+    const laneY = currentY;
+    const laneH = LANE_H;
+
+    // Lane background
+    const laneWidth = START_X + calls.length * (NODE_W + H_GAP) + 20;
+    g.append('rect')
+      .attr('x', 0).attr('y', laneY)
+      .attr('width', Math.max(laneWidth, START_X + 20))
+      .attr('height', laneH)
+      .attr('fill', ag.status === 'running' ? 'rgba(249,115,22,0.04)' : 'rgba(13,17,23,0.6)')
+      .attr('stroke', '#1e2d3d').attr('stroke-width', 1);
+
+    // Agent box
+    const statusColor = ag.status === 'running' ? '#f97316' : ag.status === 'done' ? '#22c55e' : ag.status === 'error' ? '#ef4444' : '#475569';
+    const agG = g.append('g')
+      .attr('transform', `translate(4, ${laneY + (laneH - AGENT_H) / 2})`)
+      .style('cursor','pointer')
+      .on('click', () => setAgentFilter(agentFilter === agentName ? null : agentName));
+
+    agG.append('rect')
+      .attr('width', AGENT_W).attr('height', AGENT_H)
+      .attr('fill', agentFilter === agentName ? 'rgba(249,115,22,0.12)' : '#0d1117')
+      .attr('stroke', agentFilter === agentName ? '#f97316' : statusColor)
+      .attr('stroke-width', agentFilter === agentName ? 2 : 1.5);
+
+    // Status dot
+    agG.append('circle')
+      .attr('cx', 10).attr('cy', AGENT_H / 2).attr('r', 4)
+      .attr('fill', statusColor);
+
+    // Agent name (two lines if long)
+    const shortName = agentName.length > 16 ? agentName.slice(0, 14) + '…' : agentName;
+    agG.append('text')
+      .attr('x', 20).attr('y', AGENT_H / 2 - 4)
+      .attr('fill', statusColor)
+      .attr('font-family', 'JetBrains Mono, monospace')
+      .attr('font-size', 10).attr('font-weight', 600)
+      .text(shortName);
+
+    agG.append('text')
+      .attr('x', 20).attr('y', AGENT_H / 2 + 10)
+      .attr('fill', '#475569')
+      .attr('font-family', 'JetBrains Mono, monospace')
+      .attr('font-size', 9)
+      .text(`${calls.length} calls · T${ag.turn}`);
+
+    // Running pulse
+    if (ag.status === 'running') {
+      agG.append('rect')
+        .attr('width', AGENT_W).attr('height', AGENT_H)
+        .attr('fill', 'none').attr('stroke', '#f97316').attr('stroke-width', 1.5).attr('opacity', 0)
+        .style('animation', 'dag-ring 2s infinite');
+    }
+
+    // Tool call nodes
+    calls.forEach((call, i) => {
+      const x = START_X + i * (NODE_W + H_GAP);
+      const y = laneY + (laneH - NODE_H) / 2;
+      const color = toolColor(call.name);
+      const isDone = call.result !== null;
+
+      // Connector line from prev node (or agent box)
+      if (i === 0) {
+        g.append('line')
+          .attr('x1', 4 + AGENT_W).attr('y1', laneY + laneH / 2)
+          .attr('x2', x).attr('y2', laneY + laneH / 2)
+          .attr('stroke', '#1e2d3d').attr('stroke-width', 1.5)
+          .attr('marker-end', 'url(#arrow-dag)');
+      } else {
+        g.append('line')
+          .attr('x1', x - H_GAP).attr('y1', laneY + laneH / 2)
+          .attr('x2', x).attr('y2', laneY + laneH / 2)
+          .attr('stroke', '#1e2d3d').attr('stroke-width', 1.5)
+          .attr('marker-end', 'url(#arrow-dag)');
+      }
+
+      const tcG = g.append('g')
+        .attr('transform', `translate(${x}, ${y})`)
+        .style('cursor', 'pointer')
+        .on('mouseover', (event) => {
+          const argStr = (() => { try { return JSON.stringify(call.args, null, 1).slice(0,300); } catch(_){ return ''; } })();
+          const resultStr = (call.result || '').slice(0, 300);
+          showTip(event, call.name,
+            (argStr ? `<div class="tt-row"><strong>args:</strong> ${esc(argStr)}</div>` : '') +
+            (resultStr ? `<div class="tt-row"><strong>result:</strong> ${esc(resultStr)}</div>` : '<div class="tt-row" style="color:var(--text-dim)">pending…</div>')
+          );
+        })
+        .on('mousemove', moveTip)
+        .on('mouseout', hideTip);
+
+      tcG.append('rect')
+        .attr('width', NODE_W).attr('height', NODE_H)
+        .attr('fill', isDone ? `${color}18` : 'rgba(249,115,22,0.06)')
+        .attr('stroke', isDone ? color : '#f97316')
+        .attr('stroke-width', 1.5)
+        .attr('stroke-dasharray', isDone ? 'none' : '3,2');
+
+      // Sequence number
+      tcG.append('text')
+        .attr('x', 5).attr('y', 11)
+        .attr('fill', '#334155')
+        .attr('font-family', 'JetBrains Mono, monospace')
+        .attr('font-size', 8)
+        .text(i + 1);
+
+      // Tool name (up to 2 lines)
+      const words = call.name.replace(/_/g, ' ').split(' ');
+      const line1 = words.slice(0, 2).join(' ');
+      const line2 = words.slice(2).join(' ');
+      tcG.append('text')
+        .attr('x', NODE_W / 2).attr('y', line2 ? 18 : 22)
+        .attr('text-anchor', 'middle')
+        .attr('fill', isDone ? color : '#f97316')
+        .attr('font-family', 'JetBrains Mono, monospace')
+        .attr('font-size', 9).attr('font-weight', 600)
+        .text(line1);
+      if (line2) {
+        tcG.append('text')
+          .attr('x', NODE_W / 2).attr('y', 28)
+          .attr('text-anchor', 'middle')
+          .attr('fill', isDone ? color : '#f97316')
+          .attr('font-family', 'JetBrains Mono, monospace')
+          .attr('font-size', 9).attr('font-weight', 600)
+          .text(line2);
+      }
     });
 
-  // Draw nodes
-  const visNodes = root.descendants().filter(d => d.data.name !== '__root__');
-  const nodeG = g.selectAll('.dag-node').data(visNodes).enter().append('g')
-    .attr('class', d => `dag-node${agentFilter===d.data.name?' dag-selected':''}`)
-    .attr('transform', d => `translate(${d.x - nodeW/2}, ${d.y - nodeH/2})`)
-    .on('click', (_, d) => setAgentFilter(agentFilter===d.data.name ? null : d.data.name))
-    .on('mouseover', (event, d) => {
-      const ag = d.data.agent;
-      if (!ag) return;
-      const toolList = [...new Set(ag.tools)].map(t => `<div class="tt-row">${esc(t)}</div>`).join('') || '<div class="tt-row" style="color:var(--text-dim)">no tools called yet</div>';
-      showTip(event, d.data.name, toolList);
-    })
-    .on('mousemove', moveTip)
-    .on('mouseout',  hideTip);
+    // Pending spinner for running agent with no current call
+    if (ag.status === 'running') {
+      const px = START_X + calls.length * (NODE_W + H_GAP);
+      g.append('text')
+        .attr('x', px + 8).attr('y', laneY + laneH / 2 + 4)
+        .attr('fill', '#f97316').attr('font-family', 'JetBrains Mono, monospace')
+        .attr('font-size', 11)
+        .text('…');
+    }
 
-  nodeG.append('rect')
-    .attr('width', nodeW).attr('height', nodeH)
-    .attr('fill', d => statusFill(d.data.agent?.status))
-    .attr('stroke', d => agentFilter===d.data.name ? '#f97316' : statusColor(d.data.agent?.status))
-    .attr('stroke-width', d => agentFilter===d.data.name ? 2.5 : 1.5);
-
-  nodeG.append('text').attr('class','dag-name')
-    .attr('x', nodeW/2).attr('y', 22)
-    .attr('fill', d => statusColor(d.data.agent?.status))
-    .text(d => d.data.name.length>18 ? d.data.name.slice(0,16)+'…' : d.data.name);
-
-  nodeG.append('text').attr('class','dag-sub')
-    .attr('x', nodeW/2).attr('y', 38)
-    .text(d => {
-      const ag = d.data.agent;
-      if (!ag) return '';
-      const tc = ag.toolCount ? `${ag.toolCount} calls` : '';
-      const turn = `T${ag.turn}`;
-      return [tc, turn, ag.status].filter(Boolean).join('  ·  ');
-    });
-
-  nodeG.append('text').attr('class','dag-sub')
-    .attr('x', nodeW/2).attr('y', 52)
-    .attr('font-style','italic')
-    .text(d => {
-      const hyp = d.data.agent?.hypothesis;
-      return hyp ? (hyp.length > 22 ? hyp.slice(0,20)+'…' : hyp) : '';
-    });
-
-  // pulse overlay for running nodes
-  nodeG.filter(d => d.data.agent?.status==='running')
-    .append('rect').attr('class','dag-pulse')
-    .attr('width', nodeW).attr('height', nodeH)
-    .attr('fill','none').attr('stroke','#f97316').attr('stroke-width',2).attr('opacity',0)
-    .style('animation','dag-ring 1.5s infinite');
+    currentY += laneH + V_GAP;
+  });
 }
 
 // inject dag-ring keyframe once
 const dagStyle = document.createElement('style');
-dagStyle.textContent = `@keyframes dag-ring { 0% { opacity:0.7; } 50% { opacity:0; } 100% { opacity:0; } }`;
+dagStyle.textContent = `@keyframes dag-ring { 0% { opacity:0.6; } 50% { opacity:0; } 100% { opacity:0; } }`;
 document.head.appendChild(dagStyle);
 
 // ═══════════════════════════════════════════════════
@@ -914,13 +985,20 @@ function onBranchLaunch(data,ts)  {
 }
 function onToolCall(data,ts) {
   ensureAgent(data.agent);
-  recordTool(data.agent, data.tool_name);
+  recordTool(data.agent, data.tool_name, data.args);
   let args='';
   try { args = JSON.stringify(data.args,null,2); } catch(_){}
   addEvent('tool-call','et-tool-call','TOOL CALL',data.agent,
     `<strong>${esc(data.tool_name)}</strong>${args?`<pre>${esc(args)}</pre>`:''}`,ts);
 }
 function onToolResult(data,ts) {
+  // Write result back onto the last matching call for this agent
+  const ag = agents[data.agent];
+  if (ag) {
+    const call = [...ag.toolCalls].reverse().find(c => c.name === data.tool_name && c.result === null);
+    if (call) call.result = data.result || '';
+    if (currentTab === 'dag') renderDag();
+  }
   addEvent('tool-result','et-tool-result','RESULT',data.agent,
     `<strong>${esc(data.tool_name)}</strong>${data.result?`<pre>${esc(data.result)}</pre>`:''}`,ts);
 }
@@ -962,6 +1040,42 @@ function addEvent(type, cssClass, label, agent, body, ts) {
 
   const visible = document.querySelectorAll('.event-item:not(.hidden)').length;
   document.getElementById('event-count').textContent = visible;
+}
+
+function onAgentRestart(data, ts) {
+  addEvent('branch', 'et-branch', 'RESTART', data.agent,
+    `Session ${data.restart + 1}/${data.max_restarts} — re-seeding from context graph`, ts);
+}
+function onFindingsProposed(data, ts) {
+  const r = data.report || {};
+  addEvent('text', 'et-signal', 'FINDINGS', null,
+    `Agent submitting report for review<br>`
+    + `<strong>Root cause:</strong> ${esc(r.root_cause||'')}<br>`
+    + `<strong>Mitigation:</strong> ${esc(r.mitigation||'')}`, ts);
+}
+function onChallengerStart(data, ts) {
+  ensureAgent('Challenger', 'Main-SRE');
+  addEvent('branch', 'et-branch', 'CHALLENGE', 'Challenger', 'Review board evaluating report…', ts);
+  renderTree(); renderDag();
+}
+function onChallengerDone(data, ts) {
+  if (agents['Challenger']) { agents['Challenger'].status = 'done'; renderTree(); renderDag(); }
+  addEvent('branch', 'et-branch', 'VERDICT', 'Challenger',
+    `<pre>${esc((data.raw||'').slice(0,400))}</pre>`, ts);
+}
+function onFindingsSubmitted(data, ts) {
+  setStatus('done', 'FINDINGS READY');
+  clearInterval(elapsedTimer);
+  const f = data.findings || {};
+  addEvent('text', 'et-text', 'REPORT', null,
+    `<strong>Root cause:</strong> ${esc(f.root_cause||'')}<br>`
+    + `<strong>Evidence:</strong> ${esc(f.evidence||'')}<br>`
+    + `<strong>Affected:</strong> ${esc(f.affected_services||'')}<br>`
+    + `<strong>Impact:</strong> ${esc(f.customer_impact||'')}<br>`
+    + `<strong>Mitigation:</strong> ${esc(f.mitigation||'')}`, ts);
+}
+function onInvestigationComplete(data, ts) {
+  if (!data.has_findings) setStatus('done', 'EXHAUSTED');
 }
 
 // ═══════════════════════════════════════════════════
@@ -1014,7 +1128,7 @@ async function loadRun(name) {
   document.getElementById('dag-svg').innerHTML = '';
   document.getElementById('graph-empty-state').style.display = '';
   document.getElementById('dag-empty-state').style.display = '';
-  updatePills();
+  updateAgentSelect();
   setStatus('done', `RUN: ${name.replace('.json','')}`);
 
   events.forEach(ev => handle(ev));
